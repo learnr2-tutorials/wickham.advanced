@@ -1,0 +1,1269 @@
+---
+title: "Environments"
+subtitle: "Reference semantics, parent chains, and package namespaces that hide internal helpers, plus execution environments, call stacks, and constant-time hashmaps."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 7
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+library(bench)
+library(nycflights13)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 7: Environments](https://adv-r.hadley.nz/environments.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how environments bind names to values with reference semantics and parent chains that power lexical scoping and package namespaces, and how execution environments, call stacks, and constant-time hashmaps work at run time.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `environments`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Environments"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named environments. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Environments\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+The environment is the data structure that powers scoping in R. Environments also power namespaces and **[R6](https://r6.r-lib.org/)** classes, and they interact with evaluation to support domain-specific languages like **[dplyr](https://dplyr.tidyverse.org/)** and **[ggplot2](https://ggplot2.tidyverse.org/)**.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[rlang](https://rlang.r-lib.org/)**, **[lobstr](https://lobstr.r-lib.org/)**, **[bench](https://bench.r-lib.org/)**, and **[nycflights13](https://github.com/tidyverse/nycflights13)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, lobstr, bench, and nycflights13, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+library(bench)
+library(nycflights13)
+```
+
+###
+
+This tutorial uses **rlang** functions to work with environments so we can focus on their structure rather than base R edge cases. Every `env_` function in **rlang** takes an environment as its first argument, making environment pipelines easy to compose.
+
+## Environment basics and namespaces
+
+An environment resembles a named list with four exceptions: every name must be unique, names are unordered, every environment except one has a parent, and environments are modified in place rather than copied. This topic traces bindings, parent chains, recursion, and package namespaces to measure how much internal machinery **rlang** and the core **tidyverse** packages hide behind their exported functions.
+
+### Exercise 1
+
+Start a new chunk that creates `e1 <- env(a = FALSE, b = "a", c = 2.3, d = 1:3)` and a matching named list `l1 <- list(a = FALSE, b = "a", c = 2.3, d = 1:3)`. Assign `e2 <- e1` and `l2 <- l1`, modify `e2$c <- 9.9` and `l2$c <- 9.9`, set `e1$d <- e1` so `e1` points to itself, print `env_print(e1)`, and summarize `same_addr` (`obj_addr(e1) == obj_addr(e2)` versus `obj_addr(l1) == obj_addr(l2)`) and `first_c` (`e1$c` versus `l1$c`) in a two-row tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that creates e1 <- env(a = FALSE, b = \"a\", c = 2.3, d = 1:3) and a matching named list l1 <- list(a = FALSE, b = \"a\", c = 2.3, d = 1:3). Assign e2 <- e1 and l2 <- l1, modify e2$c <- 9.9 and l2$c <- 9.9, set e1$d <- e1 so e1 points to itself, print env_print(e1), and summarize same_addr (obj_addr(e1) == obj_addr(e2) versus obj_addr(l1) == obj_addr(l2)) and first_c (e1$c versus l1$c) in a two-row tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-1-answer
+#| echo: true
+e1 <- env(a = FALSE, b = "a", c = 2.3, d = 1:3)
+l1 <- list(a = FALSE, b = "a", c = 2.3, d = 1:3)
+
+e2 <- e1
+l2 <- l1
+e2$c <- 9.9
+l2$c <- 9.9
+e1$d <- e1
+
+env_print(e1)
+
+tibble(
+  kind = c("Environment", "Named list"),
+  same_addr = c(obj_addr(e1) == obj_addr(e2), obj_addr(l1) == obj_addr(l2)),
+  first_c = c(e1$c, l1$c)
+)
+```
+
+###
+
+Environments have reference semantics: when you modify them, you modify them in place without creating a copy, which even allows `e1$d <- e1` to contain itself. Updating `e2$c` keeps `same_addr` as `TRUE` and changes `e1$c` to `9.9`, whereas updating `l2$c` copies the list (`same_addr` is `FALSE`) and leaves `l1$c` at `2.3`.
+
+### Exercise 2
+
+Replace the code in that chunk to compare `global_env()` and `current_env()` using `identical()` and using `==` wrapped in `tryCatch(..., error = \(cnd) conditionMessage(cnd))`. Then create `e2a <- env(empty_env(), d = 4, e = 5)` and `e2b <- env(e2a, a = 1, b = 2, c = 3)`, and print a tibble comparing `identical_envs`, `eq_error`, `isolated_ancestors = length(env_parents(e2b, last = empty_env()))`, and `default_ancestors = length(env_parents(env(), last = empty_env()))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare global_env() and current_env() using identical() and using == wrapped in tryCatch(..., error = \\(cnd) conditionMessage(cnd)). Then create e2a <- env(empty_env(), d = 4, e = 5) and e2b <- env(e2a, a = 1, b = 2, c = 3), and print a tibble comparing identical_envs, eq_error, isolated_ancestors = length(env_parents(e2b, last = empty_env())), and default_ancestors = length(env_parents(env(), last = empty_env())). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-2-answer
+#| echo: true
+e2a <- env(empty_env(), d = 4, e = 5)
+e2b <- env(e2a, a = 1, b = 2, c = 3)
+
+tibble(
+  identical_envs = identical(global_env(), current_env()),
+  eq_error = tryCatch(
+    global_env() == current_env(),
+    error = \(cnd) conditionMessage(cnd)
+  ),
+  isolated_ancestors = length(env_parents(e2b, last = empty_env())),
+  default_ancestors = length(env_parents(env(), last = empty_env()))
+)
+```
+
+###
+
+To compare environments, you must use `identical()` rather than the vectorised `==` operator, which fails because environments are not vectors. Only `empty_env()` has no parent, and anchoring `e2a` on `empty_env()` gives `e2b` exactly `2` ancestors instead of chaining through every attached package.
+
+### Exercise 3
+
+Replace the code in that chunk to test super assignment and unbinding. Set `running_sum <- 0`, define `accumulate_val <- function(x) running_sum <<- running_sum + x`, and call `accumulate_val(15)` and `accumulate_val(27)`. Then create `e3 <- env(x = 1, y = 2)`, assign `e3$x <- NULL`, record `after_null <- env_has(e3, "x")`, call `env_unbind(e3, "x")`, and print a tibble with `running_sum`, `after_null`, `after_unbind = env_has(e3, "x")`, and `missing_default = env_get(e3, "xyz", default = NA)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test super assignment and unbinding. Set running_sum <- 0, define accumulate_val <- function(x) running_sum <<- running_sum + x, and call accumulate_val(15) and accumulate_val(27). Then create e3 <- env(x = 1, y = 2), assign e3$x <- NULL, record after_null <- env_has(e3, \"x\"), call env_unbind(e3, \"x\"), and print a tibble with running_sum, after_null, after_unbind = env_has(e3, \"x\"), and missing_default = env_get(e3, \"xyz\", default = NA). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-3-answer
+#| echo: true
+running_sum <- 0
+accumulate_val <- function(x) {
+  running_sum <<- running_sum + x
+}
+accumulate_val(15)
+accumulate_val(27)
+
+e3 <- env(x = 1, y = 2)
+e3$x <- NULL
+after_null <- env_has(e3, "x")
+env_unbind(e3, "x")
+
+tibble(
+  running_sum = running_sum,
+  after_null = after_null,
+  after_unbind = env_has(e3, "x"),
+  missing_default = env_get(e3, "xyz", default = NA)
+)
+```
+
+###
+
+Regular assignment `<-` always creates a binding in the current environment, whereas super assignment `<<-` modifies an existing variable found in a parent environment (`running_sum` becomes `42`). Unlike lists, setting `e3$x <- NULL` leaves the name bound (`after_null` is `TRUE`), so removing a binding requires `env_unbind()` (`after_unbind` becomes `FALSE`).
+
+### Exercise 4
+
+Replace the code in that chunk to compare delayed and active bindings using `flights` from **nycflights13**. Create `e_adv <- env()` and `evals <- 0L`, bind a delayed binding `n_flights` with `env_bind_lazy()` that increments `evals <<- evals + 1L` and returns `nrow(flights)`, bind an active binding `ticker` with `env_bind_active()` that increments `evals <<- evals + 1L` and returns `evals`, and print a tibble tracking `evals` before access, after the first `e_adv$n_flights`, after the second `e_adv$n_flights`, and across two reads of `e_adv$ticker`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare delayed and active bindings using flights from nycflights13. Create e_adv <- env() and evals <- 0L, bind a delayed binding n_flights with env_bind_lazy() that increments evals <<- evals + 1L and returns nrow(flights), bind an active binding ticker with env_bind_active() that increments evals <<- evals + 1L and returns evals, and print a tibble tracking evals before access, after the first e_adv$n_flights, after the second e_adv$n_flights, and across two reads of e_adv$ticker. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-4-answer
+#| echo: true
+e_adv <- env()
+evals <- 0L
+
+env_bind_lazy(
+  e_adv,
+  n_flights = {
+    evals <<- evals + 1L
+    nrow(flights)
+  }
+)
+
+env_bind_active(
+  e_adv,
+  ticker = function(val) {
+    evals <<- evals + 1L
+    evals
+  }
+)
+
+before_access <- evals
+first_lazy <- e_adv$n_flights
+evals_after_first <- evals
+second_lazy <- e_adv$n_flights
+evals_after_second <- evals
+
+tibble(
+  before_access = before_access,
+  first_lazy = first_lazy,
+  evals_after_first = evals_after_first,
+  evals_after_second = evals_after_second,
+  active_one = e_adv$ticker,
+  active_two = e_adv$ticker
+)
+```
+
+###
+
+Delayed bindings created with `env_bind_lazy()` evaluate their promise only once on first access (`first_lazy` is `336776` and `evals_after_second` stays `1`), which allows R packages to expose datasets that load from disk only when touched. Active bindings created with `env_bind_active()` recompute every time they are read, advancing `ticker` from `2` to `3`.
+
+### Exercise 5
+
+Replace the code in that chunk to write the chapter's recursive `where(name, env = caller_env())` function with three branches: stop at `empty_env()`, return `env` when `env_has(env, name)` is `TRUE`, and otherwise recurse on `env_parent(env)`. Apply it to `"flights"`, `"filter"`, `"mean"`, and `"missing_xyz"` (catching the error message with `tryCatch()`), returning a tibble of names and `env_label()` strings. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write the chapter's recursive where(name, env = caller_env()) function with three branches: stop at empty_env(), return env when env_has(env, name) is TRUE, and otherwise recurse on env_parent(env). Apply it to \"flights\", \"filter\", \"mean\", and \"missing_xyz\" (catching the error message with tryCatch()), returning a tibble of names and env_label() strings. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-5-answer
+#| echo: true
+where <- function(name, env = caller_env()) {
+  if (identical(env, empty_env())) {
+    stop("Can't find ", name, call. = FALSE)
+  } else if (env_has(env, name)) {
+    env
+  } else {
+    where(name, env_parent(env))
+  }
+}
+
+targets <- c("flights", "filter", "mean", "missing_xyz")
+tibble(
+  name = targets,
+  found_in = map_chr(
+    targets,
+    \(nm) tryCatch(env_label(where(nm)), error = \(cnd) conditionMessage(cnd))
+  )
+)
+```
+
+###
+
+Working with ancestors naturally fits recursion through a base case at `empty_env()`, a success case when `env_has()` matches, and a recursive call on `env_parent(env)`. Following R's scoping path from the current environment finds `"flights"` in `"package:nycflights13"`, `"filter"` in `"package:dplyr"`, and `"mean"` in `"base"`, while `"missing_xyz"` reaches `empty_env()` and stops with `"Can't find missing_xyz"`.
+
+### Exercise 6
+
+Replace the code in that chunk to write `where_all(name, env = caller_env())`, which keeps recursing up to `empty_env()` instead of stopping at the first match and returns a character vector of `env_label()` values for every ancestor binding `name`. Use `map_chr()` from **[purrr](https://purrr.tidyverse.org/)** to join the matching environment labels with `" -> "` for `"filter"`, `"lag"`, `"sd"`, and `"mean"`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write where_all(name, env = caller_env()), which keeps recursing up to empty_env() instead of stopping at the first match and returns a character vector of env_label() values for every ancestor binding name. Use map_chr() from purrr to join the matching environment labels with \" -> \" for \"filter\", \"lag\", \"sd\", and \"mean\". Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-6-answer
+#| echo: true
+where_all <- function(name, env = caller_env()) {
+  if (identical(env, empty_env())) {
+    character()
+  } else {
+    rest <- where_all(name, env_parent(env))
+    if (env_has(env, name)) c(env_label(env), rest) else rest
+  }
+}
+
+probe_names <- c("filter", "lag", "sd", "mean")
+tibble(
+  name = probe_names,
+  environments = map_chr(probe_names, \(nm) paste(where_all(nm), collapse = " -> "))
+)
+```
+
+###
+
+Each package attached by `library()` becomes one of the parents of the global environment along the search path, always ending at `Autoloads` and `base`. Because **dplyr** was attached after `package:stats`, `where_all()` reveals `"filter"` and `"lag"` in `"package:dplyr -> package:stats"`, explaining why **dplyr** masks both functions in interactive code.
+
+### Exercise 7
+
+If packages sit on a user-modifiable search path, why does defining a broken `var()` in your workspace fail to break `sd()`? Replace the code in that chunk to inspect `env_label(fn_env(sd))` and `map_chr(env_parents(ns_env("stats"), last = global_env()), env_label)`, temporarily define `var <- function(x) 0` in the current environment, compute `sd(c(2, 4, 6, 8, 10))`, and immediately clean up with `env_unbind(current_env(), "var")`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-7
+#| echo: false
+learnr2::question(
+  "If packages sit on a user-modifiable search path, why does defining a broken var() in your workspace fail to break sd()? Replace the code in that chunk to inspect env_label(fn_env(sd)) and map_chr(env_parents(ns_env(\"stats\"), last = global_env()), env_label), temporarily define var <- function(x) 0 in the current environment, compute sd(c(2, 4, 6, 8, 10)), and immediately clean up with env_unbind(current_env(), \"var\"). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-7-answer
+#| echo: true
+sd_fn_env <- env_label(fn_env(sd))
+stats_ns_ancestors <- paste(
+  map_chr(env_parents(ns_env("stats"), last = global_env()), env_label),
+  collapse = " -> "
+)
+
+var <- function(x) 0
+sd_with_decoy <- round(sd(c(2, 4, 6, 8, 10)), 4)
+env_unbind(current_env(), "var")
+
+tibble(
+  sd_fn_env = sd_fn_env,
+  stats_ns_ancestors = stats_ns_ancestors,
+  sd_with_decoy = sd_with_decoy
+)
+```
+
+###
+
+Every function in a package is associated with two environments: the package environment controls how users find the function, while the namespace environment controls how the function finds its variables. Because `fn_env(sd)` is `"namespace:stats"` (followed by `"imports:stats -> namespace:base -> global"`), `sd()` resolves `var()` inside `"namespace:stats"` and still returns `3.1623` despite the decoy `var()` in `global`.
+
+### Exercise 8
+
+Replace the code in that chunk to compare the binding counts of `pkg_env()`, `ns_env()`, and `ns_imports_env()` for `"rlang"` and `"dplyr"`, and print `env_names(ns_imports_env("rlang"))` alongside the two-row summary tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare the binding counts of pkg_env(), ns_env(), and ns_imports_env() for \"rlang\" and \"dplyr\", and print env_names(ns_imports_env(\"rlang\")) alongside the two-row summary tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-8-answer
+#| echo: true
+env_names(ns_imports_env("rlang"))
+
+tibble(package = c("rlang", "dplyr")) |>
+  mutate(
+    exported = map_int(package, \(p) length(env_names(pkg_env(p)))),
+    namespace_total = map_int(package, \(p) length(env_names(ns_env(p)))),
+    internal_only = namespace_total - exported,
+    imported = map_int(package, \(p) length(env_names(ns_imports_env(p))))
+  )
+```
+
+###
+
+Every binding in the package environment is also found in the namespace environment, while bindings that occur only in the namespace are non-exported internal objects hidden from the user. Foundation-level **rlang** imports only 4 external functions (`"str"`, `"adist"`, `"quantile"`, and `"median"`) while keeping 1,088 internal bindings behind 447 exports, whereas **dplyr** imports 685 functions and hides 581 internal helpers behind 289 exports.
+
+### Exercise 9
+
+Scale that measurement across **rlang** and all nine core **tidyverse** packages. Replace the code in that chunk to tabulate `exported`, `ns_total`, `internal = ns_total - exported`, and `pct_internal = round(internal / ns_total, 2)` for `c("rlang", "ggplot2", "dplyr", "lubridate", "tibble", "readr", "purrr", "tidyr", "stringr", "forcats")`, sorted by `desc(ns_total)` and printed with `print(n = 10)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-9
+#| echo: false
+learnr2::question(
+  "Scale that measurement across rlang and all nine core tidyverse packages. Replace the code in that chunk to tabulate exported, ns_total, internal = ns_total - exported, and pct_internal = round(internal / ns_total, 2) for c(\"rlang\", \"ggplot2\", \"dplyr\", \"lubridate\", \"tibble\", \"readr\", \"purrr\", \"tidyr\", \"stringr\", \"forcats\"), sorted by desc(ns_total) and printed with print(n = 10). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-9-answer
+#| echo: true
+pkgs <- c(
+  "rlang", "ggplot2", "dplyr", "lubridate", "tibble",
+  "readr", "purrr", "tidyr", "stringr", "forcats"
+)
+
+tibble(package = pkgs) |>
+  mutate(
+    exported = map_int(package, \(p) length(env_names(pkg_env(p)))),
+    ns_total = map_int(package, \(p) length(env_names(ns_env(p)))),
+    internal = ns_total - exported,
+    pct_internal = round(internal / ns_total, 2)
+  ) |>
+  arrange(desc(ns_total)) |>
+  print(n = 10)
+```
+
+###
+
+Across these 10 packages, namespaces hold 5,480 bindings in total: 2,125 exported (`39%`) and 3,355 internal (`61%`). Only **ggplot2** (`46%` internal) and **purrr** (`34%` internal) export more names than they hide, whereas **[tibble](https://tibble.tidyverse.org/)** keeps `85%` of its namespace (`271` of `317` bindings) private.
+
+### Exercise 10
+
+Replace the code in that chunk to reshape `exported` and `internal` with `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** and draw a horizontal stacked bar chart (`geom_col()`) of binding counts by `fct_reorder(package, bindings, .fun = sum)` from **[forcats](https://forcats.tidyverse.org/)**, filled by visibility. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: environment-basics-and-namespaces-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to reshape exported and internal with pivot_longer() from tidyr and draw a horizontal stacked bar chart (geom_col()) of binding counts by fct_reorder(package, bindings, .fun = sum) from forcats, filled by visibility. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-10-answer
+#| echo: true
+#| fig-alt: "Horizontal stacked bar chart of exported and internal bindings across rlang and the nine core tidyverse packages, ordered from rlang at the top (1,535 bindings) down to forcats at the bottom (115 bindings). In eight of the ten bars, the internal segment outweighs the exported segment."
+pkgs <- c(
+  "rlang", "ggplot2", "dplyr", "lubridate", "tibble",
+  "readr", "purrr", "tidyr", "stringr", "forcats"
+)
+
+tibble(package = pkgs) |>
+  mutate(
+    exported = map_int(package, \(p) length(env_names(pkg_env(p)))),
+    internal = map_int(package, \(p) length(env_names(ns_env(p)))) - exported
+  ) |>
+  pivot_longer(
+    c(exported, internal),
+    names_to = "visibility",
+    values_to = "bindings"
+  ) |>
+  ggplot(aes(
+    x = bindings,
+    y = fct_reorder(package, bindings, .fun = sum),
+    fill = visibility
+  )) +
+  geom_col()
+```
+
+###
+
+Sorting by total namespace size puts **rlang** (`1,535`), **ggplot2** (`1,203`), and **dplyr** (`870`) at the top. Even though **ggplot2** exports 654 functions for layers, scales, and themes, **rlang**'s namespace is larger overall because 1,088 internal bindings sit behind its 447 exports.
+
+### Exercise 11
+
+Improve the plot. Format the x-axis counts with `scales::label_comma()` from **[scales](https://scales.r-lib.org/)**, label the fill legend `"Exported (package)"` and `"Internal (namespace only)"`, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: environment-basics-and-namespaces-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format the x-axis counts with scales::label_comma() from scales, label the fill legend \"Exported (package)\" and \"Internal (namespace only)\", and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: environment-basics-and-namespaces-11-answer
+#| echo: true
+#| fig-alt: "Polished horizontal stacked bar chart titled Exported and Internal Bindings Across Tidyverse Namespaces, showing 5,480 total bindings across rlang and nine core tidyverse packages. Internal namespace-only bindings account for 61% of the total (3,355 bindings), led by rlang with 1,088 internal bindings and tibble with 85% internal bindings."
+pkgs <- c(
+  "rlang", "ggplot2", "dplyr", "lubridate", "tibble",
+  "readr", "purrr", "tidyr", "stringr", "forcats"
+)
+
+tibble(package = pkgs) |>
+  mutate(
+    exported = map_int(package, \(p) length(env_names(pkg_env(p)))),
+    internal = map_int(package, \(p) length(env_names(ns_env(p)))) - exported
+  ) |>
+  pivot_longer(
+    c(exported, internal),
+    names_to = "visibility",
+    values_to = "bindings"
+  ) |>
+  mutate(
+    package = fct_reorder(package, bindings, .fun = sum),
+    visibility = factor(visibility, levels = c("internal", "exported"))
+  ) |>
+  ggplot(aes(x = bindings, y = package, fill = visibility)) +
+  geom_col() +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_fill_discrete(
+    breaks = c("exported", "internal"),
+    labels = c("Exported (package)", "Internal (namespace only)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Exported and Internal Bindings Across Tidyverse Namespaces",
+    subtitle = "Namespaces hide 61% of bindings (3,355 of 5,480), led by rlang (71% internal)\nand tibble (85% internal)",
+    x = "Number of bindings",
+    y = NULL,
+    fill = "Binding scope",
+    caption = "Source: rlang::pkg_env() and rlang::ns_env() across rlang and the 9 core tidyverse packages"
+  )
+```
+
+###
+
+Separating the package environment from the namespace environment lets authors refactor thousands of internal helpers without breaking user scripts. Even small user-facing interfaces like **forcats** (`40` exports), **tibble** (`46` exports), and **[stringr](https://stringr.tidyverse.org/)** (`66` exports) keep between 75 and 271 internal bindings out of the global search path.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Compare exported and internal bindings across tidyverse namespaces
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: environment-basics-and-namespaces-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Compare exported and internal bindings across tidyverse namespaces In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c41e2b (HEAD -> main, origin/main) Compare exported and internal bindings across tidyverse namespaces
+4f82a10 Create analysis.qmd
+1d09b3e Initial commit
+```
+
+###
+
+Committing after completing the first visual investigation records a clean checkpoint in Git before you start the run-time experiments in the next section.
+
+## Execution, call stacks, and hashmaps
+
+Every function call creates two contexts at once: a fresh execution environment chained to where the function was created, and a call-stack frame chained to where the function was called. Beyond scoping, environments also serve directly as mutable state containers and constant-time $O(1)$ hashmaps that dramatically outpace $O(n)$ named lists as key counts grow.
+
+### Exercise 1
+
+Start a new chunk to test the fresh start principle. Define `fresh_check()` so that if `!env_has(current_env(), "a")` it sets `a <- 1L` and otherwise sets `a <- a + 1L`, returning `list(a = a, exec = current_env())`. Call `r1 <- fresh_check()` and `r2 <- fresh_check()`, and print a tibble with `first_a = r1$a`, `second_a = r2$a`, `same_exec = identical(r1$exec, r2$exec)`, and `parent_is_fn_env = identical(env_parent(r1$exec), fn_env(fresh_check))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk to test the fresh start principle. Define fresh_check() so that if !env_has(current_env(), \"a\") it sets a <- 1L and otherwise sets a <- a + 1L, returning list(a = a, exec = current_env()). Call r1 <- fresh_check() and r2 <- fresh_check(), and print a tibble with first_a = r1$a, second_a = r2$a, same_exec = identical(r1$exec, r2$exec), and parent_is_fn_env = identical(env_parent(r1$exec), fn_env(fresh_check)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-1-answer
+#| echo: true
+fresh_check <- function() {
+  if (!env_has(current_env(), "a")) {
+    a <- 1L
+  } else {
+    a <- a + 1L
+  }
+  list(a = a, exec = current_env())
+}
+
+r1 <- fresh_check()
+r2 <- fresh_check()
+
+tibble(
+  first_a = r1$a,
+  second_a = r2$a,
+  same_exec = identical(r1$exec, r2$exec),
+  parent_is_fn_env = identical(env_parent(r1$exec), fn_env(fresh_check))
+)
+```
+
+###
+
+Each time a function is called, R creates a brand-new execution environment whose parent is the function environment (`parent_is_fn_env` is `TRUE`). Because `r1$exec` and `r2$exec` are distinct environments (`same_exec` is `FALSE`), neither call sees the other's `a`, and both return `1`.
+
+### Exercise 2
+
+An execution environment normally disappears after a call finishes unless a returned closure captures it. Replace the code in that chunk to write a function factory `make_adder <- function(x) { function(y) x + y }`, create `add_ten <- make_adder(10)` and `add_fifty <- make_adder(50)`, and print a tibble showing `add_ten(5)`, `add_fifty(5)`, `same_fn_env = identical(fn_env(add_ten), fn_env(add_fifty))`, `captured_x = env_get(fn_env(add_ten), "x")`, and `factory_parent = env_label(env_parent(fn_env(add_ten)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-2
+#| echo: false
+learnr2::question(
+  "An execution environment normally disappears after a call finishes unless a returned closure captures it. Replace the code in that chunk to write a function factory make_adder <- function(x) { function(y) x + y }, create add_ten <- make_adder(10) and add_fifty <- make_adder(50), and print a tibble showing add_ten(5), add_fifty(5), same_fn_env = identical(fn_env(add_ten), fn_env(add_fifty)), captured_x = env_get(fn_env(add_ten), \"x\"), and factory_parent = env_label(env_parent(fn_env(add_ten))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-2-answer
+#| echo: true
+make_adder <- function(x) {
+  function(y) x + y
+}
+
+add_ten <- make_adder(10)
+add_fifty <- make_adder(50)
+
+tibble(
+  ten_plus_five = add_ten(5),
+  fifty_plus_five = add_fifty(5),
+  same_fn_env = identical(fn_env(add_ten), fn_env(add_fifty)),
+  captured_x = env_get(fn_env(add_ten), "x"),
+  factory_parent = env_label(env_parent(fn_env(add_ten)))
+)
+```
+
+###
+
+Across computer languages, functions that enclose their creation environments are called closures, which is why R documentation uses the term interchangeably with function. The enclosing environment of `add_ten()` is the captured execution environment of `make_adder(10)` holding `x = 10` (`captured_x` is `10`), while `add_fifty()` encloses a separate execution environment (`same_fn_env` is `FALSE`).
+
+### Exercise 3
+
+Replace the code in that chunk to trace a simple call stack and inspect `caller_env()`. Define `call_f <- function(x) call_g(x = 2)`, `call_g <- function(x) call_h(x = 3)`, and `call_h <- function(x)` that captures `caller <- caller_env()`, prints `cst()` from **lobstr**, and returns a tibble with `fn_same_as_caller = identical(fn_env(call_h), caller)` and `caller_x = env_get(caller, "x")`. Run `call_f(x = 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to trace a simple call stack and inspect caller_env(). Define call_f <- function(x) call_g(x = 2), call_g <- function(x) call_h(x = 3), and call_h <- function(x) that captures caller <- caller_env(), prints cst() from lobstr, and returns a tibble with fn_same_as_caller = identical(fn_env(call_h), caller) and caller_x = env_get(caller, \"x\"). Run call_f(x = 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-3-answer
+#| echo: true
+call_f <- function(x) call_g(x = 2)
+call_g <- function(x) call_h(x = 3)
+call_h <- function(x) {
+  caller <- caller_env()
+  print(cst())
+  tibble(
+    fn_same_as_caller = identical(fn_env(call_h), caller),
+    caller_x = env_get(caller, "x")
+  )
+}
+
+call_f(x = 1)
+```
+
+###
+
+Unlike `traceback()`, `cst()` prints the call stack from the outer call `call_f(x = 1)` down through `call_g(x = 2)` and `call_h(x = 3)`. Inside `call_h()`, `fn_env(call_h)` is the environment where `call_h()` was defined (`fn_same_as_caller` is `FALSE`), whereas `caller_env()` is `call_g()`'s execution environment where `x` equals `2`.
+
+### Exercise 4
+
+When arguments are evaluated lazily, the call stack forms a multi-branch tree rather than a single chain. Replace the code in that chunk to redefine `call_h <- function(x) cst()`, add `step_a <- function(x) step_b(x)`, `step_b <- function(x) step_c(x)`, and `step_c <- function(x) x`, and evaluate `step_a(call_f(1))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-4
+#| echo: false
+learnr2::question(
+  "When arguments are evaluated lazily, the call stack forms a multi-branch tree rather than a single chain. Replace the code in that chunk to redefine call_h <- function(x) cst(), add step_a <- function(x) step_b(x), step_b <- function(x) step_c(x), and step_c <- function(x) x, and evaluate step_a(call_f(1)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-4-answer
+#| echo: true
+call_f <- function(x) call_g(x = 2)
+call_g <- function(x) call_h(x = 3)
+call_h <- function(x) cst()
+
+step_a <- function(x) step_b(x)
+step_b <- function(x) step_c(x)
+step_c <- function(x) x
+
+step_a(call_f(1))
+```
+
+###
+
+Because `x` is lazily evaluated, `cst()` prints two sibling branches: `step_a(call_f(1))` calls `step_b(x)` and `step_c(x)` in the first branch, and forcing `x` inside `step_c()` starts a second branch for `call_f(1)` because that promise belongs to the global environment rather than `step_c()`.
+
+### Exercise 5
+
+Replace the code in that chunk to contrast lexical scoping with dynamic scoping. Set `rate <- 10`, define `lexical_calc <- function(y) y * rate` and `dynamic_calc <- function(y) y * env_get(caller_env(), "rate")`, define `runner()` to set a local `rate <- 100` and return `tibble(lexical = lexical_calc(5), dynamic = dynamic_calc(5))`, and call `runner()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to contrast lexical scoping with dynamic scoping. Set rate <- 10, define lexical_calc <- function(y) y * rate and dynamic_calc <- function(y) y * env_get(caller_env(), \"rate\"), define runner() to set a local rate <- 100 and return tibble(lexical = lexical_calc(5), dynamic = dynamic_calc(5)), and call runner(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-5-answer
+#| echo: true
+rate <- 10
+lexical_calc <- function(y) y * rate
+dynamic_calc <- function(y) y * env_get(caller_env(), "rate")
+
+runner <- function() {
+  rate <- 100
+  lex <- lexical_calc(5)
+  dyn <- dynamic_calc(5)
+  tibble(
+    lexical = lex,
+    dynamic = dyn
+  )
+}
+
+runner()
+```
+
+###
+
+Looking up variables in the calling stack rather than in the enclosing environment is called dynamic scoping (`dynamic_calc(5)` reads `runner()`'s `rate = 100` to return `500`, while `lexical_calc(5)` reads `rate = 10` where it was created to return `50`). Dynamic scoping makes functions harder to predict in isolation, which is why R reserves `caller_env()` mainly for interactive data-analysis tools.
+
+### Exercise 6
+
+Environments are also useful explicit data structures for maintaining package state across function calls. Replace the code in that chunk to create `state_env <- env(empty_env(), unit = "mph")`, `get_unit <- function() state_env$unit`, and `set_unit <- function(val)` that stores `old <- state_env$unit`, updates `state_env$unit <- val`, and returns `invisible(old)`. Use `old <- set_unit(unit)` and `on.exit(set_unit(old))` inside `mean_flight_speed <- function(unit)` on `flights` (`distance / (air_time / 60)`, multiplied by `1.60934` when `"kmh"`), and print a tibble with `before = get_unit()`, `kmh_speed = mean_flight_speed("kmh")`, and `after = get_unit()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-6
+#| echo: false
+learnr2::question(
+  "Environments are also useful explicit data structures for maintaining package state across function calls. Replace the code in that chunk to create state_env <- env(empty_env(), unit = \"mph\"), get_unit <- function() state_env$unit, and set_unit <- function(val) that stores old <- state_env$unit, updates state_env$unit <- val, and returns invisible(old). Use old <- set_unit(unit) and on.exit(set_unit(old)) inside mean_flight_speed <- function(unit) on flights (distance / (air_time / 60), multiplied by 1.60934 when \"kmh\"), and print a tibble with before = get_unit(), kmh_speed = mean_flight_speed(\"kmh\"), and after = get_unit(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-6-answer
+#| echo: true
+state_env <- env(empty_env(), unit = "mph")
+get_unit <- function() state_env$unit
+set_unit <- function(val) {
+  old <- state_env$unit
+  state_env$unit <- val
+  invisible(old)
+}
+
+mean_flight_speed <- function(unit) {
+  old <- set_unit(unit)
+  on.exit(set_unit(old))
+  mult <- if (get_unit() == "kmh") 1.60934 else 1
+  round(mean(flights$distance / (flights$air_time / 60), na.rm = TRUE) * mult, 1)
+}
+
+tibble(
+  before = get_unit(),
+  kmh_speed = mean_flight_speed("kmh"),
+  after = get_unit()
+)
+```
+
+###
+
+Objects inside an installed package namespace are locked, so packages store mutable settings inside an explicit environment like `state_env`. Returning `invisible(old)` from `set_unit()` pairs with `on.exit(set_unit(old))` to compute `634.5` km/h inside `mean_flight_speed("kmh")` and automatically restore `"mph"` on exit.
+
+### Exercise 7
+
+A third role for environments is simulating a hashmap on real keys, such as looking up aircraft manufacture years from `planes` across `flights` in **nycflights13**. Replace the code in that chunk to build `plane_list <- set_names(as.list(planes$year), planes$tailnum)` and `plane_env <- env(empty_env(), !!!plane_list)`, extract the distinct non-missing `tailnum` strings from `flights`, and print a tibble with `planes_rows = nrow(planes)`, `flight_tailnums`, `matched = sum(map_lgl(flight_tails, \(t) env_has(plane_env, t)))`, `unmatched = flight_tailnums - matched`, and `empty_blocks_inherit = tryCatch(env_get(plane_env, "mean", inherit = TRUE), error = \(cnd) "blocked")`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-7
+#| echo: false
+learnr2::question(
+  "A third role for environments is simulating a hashmap on real keys, such as looking up aircraft manufacture years from planes across flights in nycflights13. Replace the code in that chunk to build plane_list <- set_names(as.list(planes$year), planes$tailnum) and plane_env <- env(empty_env(), !!!plane_list), extract the distinct non-missing tailnum strings from flights, and print a tibble with planes_rows = nrow(planes), flight_tailnums, matched = sum(map_lgl(flight_tails, \\(t) env_has(plane_env, t))), unmatched = flight_tailnums - matched, and empty_blocks_inherit = tryCatch(env_get(plane_env, \"mean\", inherit = TRUE), error = \\(cnd) \"blocked\"). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-7-answer
+#| echo: true
+plane_list <- set_names(as.list(planes$year), planes$tailnum)
+plane_env <- env(empty_env(), !!!plane_list)
+
+flight_tails <- flights |>
+  filter(!is.na(tailnum)) |>
+  distinct(tailnum) |>
+  pull(tailnum)
+
+matched <- sum(map_lgl(flight_tails, \(t) env_has(plane_env, t)))
+
+tibble(
+  planes_rows = nrow(planes),
+  flight_tailnums = length(flight_tails),
+  matched = matched,
+  unmatched = length(flight_tails) - matched,
+  empty_blocks_inherit = tryCatch(
+    env_get(plane_env, "mean", inherit = TRUE),
+    error = \(cnd) "blocked"
+  )
+)
+```
+
+###
+
+Setting `empty_env()` as the parent of a hashmap guarantees that inherited lookups never collide with functions like `mean()` on the search path (`empty_blocks_inherit` is `"blocked"`). Across the `4,043` distinct tail numbers in `flights`, all `3,322` aircraft in `planes` match while `721` fleet numbers return missing cleanly.
+
+### Exercise 8
+
+Benchmark looking up manufacture years for all `4,043` distinct `flights` tail numbers in `plane_list` versus `plane_env` using `bench::mark()`. Replace the code in that chunk to compare `map_int(flight_tails, \(t) plane_list[[t]] %||% NA_integer_)` against `map_int(flight_tails, \(t) plane_env[[t]] %||% NA_integer_)` and print `structure`, `median_ms`, and `speedup = round(median_ms[1] / median_ms, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-8
+#| echo: false
+learnr2::question(
+  "Benchmark looking up manufacture years for all 4,043 distinct flights tail numbers in plane_list versus plane_env using bench::mark(). Replace the code in that chunk to compare map_int(flight_tails, \\(t) plane_list[[t]] %||% NA_integer_) against map_int(flight_tails, \\(t) plane_env[[t]] %||% NA_integer_) and print structure, median_ms, and speedup = round(median_ms[1] / median_ms, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-8-answer
+#| echo: true
+plane_list <- set_names(as.list(planes$year), planes$tailnum)
+plane_env <- env(empty_env(), !!!plane_list)
+
+flight_tails <- flights |>
+  filter(!is.na(tailnum)) |>
+  distinct(tailnum) |>
+  pull(tailnum)
+
+bm_planes <- bench::mark(
+  `Named list` = map_int(flight_tails, \(t) plane_list[[t]] %||% NA_integer_),
+  Environment = map_int(flight_tails, \(t) plane_env[[t]] %||% NA_integer_),
+  check = TRUE
+)
+
+tibble(
+  structure = as.character(bm_planes$expression),
+  median_ms = round(as.numeric(bm_planes$median) * 1000, 2)
+) |>
+  mutate(speedup = round(median_ms[1] / median_ms, 1))
+```
+
+###
+
+A hashmap is a data structure that takes constant $O(1)$ time to find an object by name, and R environments provide a hash table by default. On `3,322` aircraft keys, `plane_env` resolves all `4,043` queries more than ten times faster than `plane_list`, which must scan character names linearly on every lookup (`check = TRUE` confirms identical outputs).
+
+### Exercise 9
+
+To see why that gap widens with table size, measure median time in milliseconds (`median_ms`) for 100 evenly spaced string-key lookups across `sizes <- c(100L, 250L, 500L, 1000L, 2500L, 5000L, 10000L)`. Replace the code in that chunk to set `set.seed(1)`, run `bench::mark()` at each size for `Named list` (`for (k in probe) vals[[k]]`) and `Environment` (`for (k in probe) e[[k]]`, with `e <- env(empty_env(), !!!vals)`), pivot wider, and print `n_keys`, rounded millisecond times, and `speedup`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-9
+#| echo: false
+learnr2::question(
+  "To see why that gap widens with table size, measure median time in milliseconds (median_ms) for 100 evenly spaced string-key lookups across sizes <- c(100L, 250L, 500L, 1000L, 2500L, 5000L, 10000L). Replace the code in that chunk to set set.seed(1), run bench::mark() at each size for Named list (for (k in probe) vals[[k]]) and Environment (for (k in probe) e[[k]], with e <- env(empty_env(), !!!vals)), pivot wider, and print n_keys, rounded millisecond times, and speedup. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-9-answer
+#| echo: true
+set.seed(1)
+sizes <- c(100L, 250L, 500L, 1000L, 2500L, 5000L, 10000L)
+
+map(sizes, \(n) {
+  keys <- sprintf("key_%05d", seq_len(n))
+  vals <- set_names(as.list(seq_len(n)), keys)
+  e <- env(empty_env(), !!!vals)
+  probe <- keys[round(seq(1, n, length.out = 100))]
+  bm <- bench::mark(
+    `Named list` = {
+      for (k in probe) vals[[k]]
+      NULL
+    },
+    Environment = {
+      for (k in probe) e[[k]]
+      NULL
+    },
+    check = TRUE,
+    min_iterations = 25
+  )
+  tibble(
+    n_keys = n,
+    structure = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  pivot_wider(names_from = structure, values_from = median_ms) |>
+  mutate(
+    speedup = round(`Named list` / Environment, 1),
+    `Named list` = round(`Named list`, 3),
+    Environment = round(Environment, 3)
+  )
+```
+
+###
+
+Increasing the table size 100-fold from `100` to `10,000` keys multiplies `Named list` lookup time roughly 60-fold to 80-fold because R compares names sequentially from the front of the list ($O(n)$). Over the same 100-fold jump, `Environment` lookup stays flat below `0.05` ms ($O(1)$), expanding its lead from a few times faster at `100` keys to well over 100 times faster at `10,000` keys.
+
+### Exercise 10
+
+Replace the code in that chunk to plot `median_ms` against `n_keys` colored by `structure` using `geom_line()` and `geom_point()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to plot median_ms against n_keys colored by structure using geom_line() and geom_point(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-10-answer
+#| echo: true
+#| fig-alt: "Line and point chart of median time in milliseconds for 100 lookups against total keys from 100 to 10,000 for Environment and Named list. The Named list curve climbs in a straight upward line from near zero to several milliseconds at 10,000 keys, while the Environment curve sits completely flat along the bottom near 0.02 milliseconds."
+set.seed(1)
+sizes <- c(100L, 250L, 500L, 1000L, 2500L, 5000L, 10000L)
+
+map(sizes, \(n) {
+  keys <- sprintf("key_%05d", seq_len(n))
+  vals <- set_names(as.list(seq_len(n)), keys)
+  e <- env(empty_env(), !!!vals)
+  probe <- keys[round(seq(1, n, length.out = 100))]
+  bm <- bench::mark(
+    `Named list` = {
+      for (k in probe) vals[[k]]
+      NULL
+    },
+    Environment = {
+      for (k in probe) e[[k]]
+      NULL
+    },
+    check = TRUE,
+    min_iterations = 25
+  )
+  tibble(
+    n_keys = n,
+    structure = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = n_keys, y = median_ms, color = structure)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Plotting both scaling curves on the same axes makes the difference between linear scan and hash indexing unmistakable: `Named list` climbs steeply along a straight line while `Environment` hugs zero across the entire horizontal span.
+
+### Exercise 11
+
+Improve the plot. Format `n_keys` with `scales::label_comma()` and `median_ms` with `scales::label_number(suffix = " ms")`, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format n_keys with scales::label_comma() and median_ms with scales::label_number(suffix = \" ms\"), and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: execution-call-stacks-and-hashmaps-11-answer
+#| echo: true
+#| fig-alt: "Polished line and point chart titled Key Lookup Time in Environments Versus Named Lists across 100 to 10,000 keys. Named list lookup time grows linearly with key count to several milliseconds, while hashed Environment lookup stays flat below 0.05 ms across all key counts, over 100 times faster at 10,000 keys."
+set.seed(1)
+sizes <- c(100L, 250L, 500L, 1000L, 2500L, 5000L, 10000L)
+
+map(sizes, \(n) {
+  keys <- sprintf("key_%05d", seq_len(n))
+  vals <- set_names(as.list(seq_len(n)), keys)
+  e <- env(empty_env(), !!!vals)
+  probe <- keys[round(seq(1, n, length.out = 100))]
+  bm <- bench::mark(
+    `Named list` = {
+      for (k in probe) vals[[k]]
+      NULL
+    },
+    Environment = {
+      for (k in probe) e[[k]]
+      NULL
+    },
+    check = TRUE,
+    min_iterations = 25
+  )
+  tibble(
+    n_keys = n,
+    structure = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = n_keys, y = median_ms, color = structure)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_number(suffix = " ms")) +
+  theme_minimal() +
+  labs(
+    title = "Key Lookup Time in Environments Versus Named Lists",
+    subtitle = "Named list lookup grows linearly with key count, while hashed environment\nlookup stays flat below 0.05 ms (over 100x faster at 10,000 keys)",
+    x = "Total keys stored",
+    y = "Median time for 100 lookups",
+    color = "Data structure",
+    caption = "Source: Empirical timings of 100 string-key lookups via bench::mark()"
+  )
+```
+
+###
+
+Because environments combine reference semantics (no copies on modification) with $O(1)$ hashed name lookup, R uses them internally for every workspace, function call, and package namespace, and **R6** builds its entire object system on top of them.
+
+## Summary
+
+This tutorial covered [Chapter 7: Environments](https://adv-r.hadley.nz/environments.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how environments bind names to values with reference semantics and parent chains that power lexical scoping and package namespaces, and how execution environments, call stacks, and constant-time hashmaps work at run time.
+
+For every environment helper used in this tutorial, browse the [**rlang** environment reference](https://rlang.r-lib.org/reference/index.html#environments). To see how `NAMESPACE` files and imports environments work when you author your own R packages, read the [Dependencies: Mindset and Background](https://r-pkgs.org/dependencies-mindset-background.html) chapter of *R Packages*.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/environments/blob/main/analysis.qmd
+```
+
+###
+
+Every environment chain you inspect in R eventually terminates at `empty_env()`. Keeping `empty_env()` in mind helps both when writing recursive environment walkers like `where()` and when isolating explicit hashmaps from the global search path.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/environments/
+```
+
+###
+
+Understanding the difference between a function's enclosing environment (`fn_env()`) and its caller environment (`caller_env()`) prepares you for function factories in Chapter 10, **R6** objects in Chapter 14, and tidy evaluation in Chapter 20.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "environments")
+```

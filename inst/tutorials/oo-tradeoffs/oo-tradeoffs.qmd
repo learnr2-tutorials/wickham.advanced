@@ -1,0 +1,1267 @@
+---
+title: "Trade-Offs"
+subtitle: "S3 versus S4 validation and sparse matrices on NYC flights, and S3 copy-on-modify versus R6 mutable state across a 1,000-step simulation."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 16
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(methods)
+library(Matrix)
+library(R6)
+library(sloop)
+library(zeallot)
+library(lobstr)
+library(bench)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 16: Trade-offs](https://adv-r.hadley.nz/oo-tradeoffs.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn when to choose S3, S4, or **[R6](https://r6.r-lib.org/)** by comparing S3 and S4 validation, multiple dispatch, and **[Matrix](https://matrix.r-forge.r-project.org/)** sparse representations on flight routes, and by benchmarking S3 copy-on-modify state updates against **R6** in-place mutation across a 1,000-step simulation.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `oo-tradeoffs`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Trade-Offs"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named oo-tradeoffs. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Trade-Offs\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Overall, when picking an object-oriented system in R, you should default to S3. S3 is simple and widely used throughout base R and CRAN, while its idiosyncrasies are well understood and have known workarounds.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://nycflights13.tidyverse.org/)**, **[methods](https://stat.ethz.ch/R-manual/R-devel/library/methods/html/00Index.html)**, **Matrix**, **R6**, **[sloop](https://sloop.r-lib.org/)**, **[zeallot](https://r-lib.github.io/zeallot/)**, **[lobstr](https://lobstr.r-lib.org/)**, and **[bench](https://bench.r-lib.org/)**, with `#| message: false` so startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, methods, Matrix, R6, sloop, zeallot, lobstr, and bench, with #| message: false so startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(methods)
+library(Matrix)
+library(R6)
+library(sloop)
+library(zeallot)
+library(lobstr)
+library(bench)
+```
+
+###
+
+Programmers with a background in Python or Java often lean toward **R6** because encapsulated objects feel familiar. Resisting that habit avoids non-idiomatic interfaces with surprising reference-semantics bugs and opens up functional object-oriented design.
+
+## S4 versus S3
+
+Once you have mastered S3, S4 is straightforward to pick up because the underlying ideas are the same, except that S4 is more formal, more strict, and more verbose. This topic implements the same flight-route object in S3 and S4 to test validation and multiple dispatch, then measures when **Matrix**'s S4 sparse representation saves memory and when it costs more than a base R matrix.
+
+### Exercise 1
+
+Start a new chunk that counts the flights in `flights` for every `origin` and `dest` pair, sorted from the busiest route down, and prints the result. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that counts the flights in flights for every origin and dest pair, sorted from the busiest route down, and prints the result. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-1-answer
+#| echo: true
+flights |>
+  count(origin, dest, sort = TRUE)
+```
+
+###
+
+New York City's three airports served 224 distinct origin-destination routes in 2013, led by `JFK` to `LAX` with 11,262 flights and `LGA` to `ATL` with 10,263. Every route pairs two airport codes with a strictly positive flight count, giving us clear invariants to test in S3 and S4.
+
+### Exercise 2
+
+Replace that chunk with an S3 constructor `new_route_s3(origin, dest, flights)` that wraps its three inputs in a list of class `"route_s3"`, plus a `print.route_s3()` method that prints `<route_s3>` followed by the route and flight count. Below them, construct `jfk_lax` for `"JFK"` to `"LAX"` with `11262` flights, construct `bad_s3` with `flights = -5`, overwrite `jfk_lax$flights <- "unknown"`, and print both objects. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-2
+#| echo: false
+learnr2::question(
+  "Replace that chunk with an S3 constructor new_route_s3(origin, dest, flights) that wraps its three inputs in a list of class \"route_s3\", plus a print.route_s3() method that prints <route_s3> followed by the route and flight count. Below them, construct jfk_lax for \"JFK\" to \"LAX\" with 11262 flights, construct bad_s3 with flights = -5, overwrite jfk_lax$flights <- \"unknown\", and print both objects. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-2-answer
+#| echo: true
+new_route_s3 <- function(origin, dest, flights) {
+  structure(
+    list(origin = origin, dest = dest, flights = flights),
+    class = "route_s3"
+  )
+}
+
+print.route_s3 <- function(x, ...) {
+  cat("<route_s3>", x$origin, "->", x$dest, ":", x$flights, "flights\n")
+  invisible(x)
+}
+
+jfk_lax <- new_route_s3("JFK", "LAX", 11262)
+bad_s3 <- new_route_s3("JFK", "LAX", -5)
+jfk_lax$flights <- "unknown"
+
+bad_s3
+jfk_lax
+```
+
+###
+
+S3 relies on convention rather than system-enforced structure, so nothing stops a caller from creating `-5` flights or replacing a numeric count with `"unknown"` unless you write and call a custom validator yourself. On a solo project those conventions are easy to remember, whereas large teams can easily break them.
+
+### Exercise 3
+
+Start a new chunk that defines the equivalent S4 class `"RouteS4"` with character slots `origin` and `dest` and numeric slot `flights`, plus a validity method requiring single strings for `origin` and `dest` and a single positive number for `flights`. Construct a valid `RouteS4` object `r_s4` for `"JFK"` to `"LAX"` (`11262` flights) and print `otype(r_s4)`. Then wrap two broken operations in `tryCatch(..., error = conditionMessage)` and print both messages: constructing a `RouteS4` with `flights = -5`, and assigning `"unknown"` to `r_s4@flights`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-3
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines the equivalent S4 class \"RouteS4\" with character slots origin and dest and numeric slot flights, plus a validity method requiring single strings for origin and dest and a single positive number for flights. Construct a valid RouteS4 object r_s4 for \"JFK\" to \"LAX\" (11262 flights) and print otype(r_s4). Then wrap two broken operations in tryCatch(..., error = conditionMessage) and print both messages: constructing a RouteS4 with flights = -5, and assigning \"unknown\" to r_s4@flights. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-3-answer
+#| echo: true
+setClass(
+  "RouteS4",
+  slots = c(origin = "character", dest = "character", flights = "numeric")
+)
+
+setValidity("RouteS4", function(object) {
+  if (length(object@origin) != 1 || length(object@dest) != 1) {
+    "@origin and @dest must each be length 1"
+  } else if (length(object@flights) != 1 || object@flights <= 0) {
+    "@flights must be a single positive number"
+  } else {
+    TRUE
+  }
+})
+
+r_s4 <- new("RouteS4", origin = "JFK", dest = "LAX", flights = 11262)
+otype(r_s4)
+
+tryCatch(
+  new("RouteS4", origin = "JFK", dest = "LAX", flights = -5),
+  error = conditionMessage
+)
+tryCatch(
+  {
+    r_s4@flights <- "unknown"
+  },
+  error = conditionMessage
+)
+```
+
+###
+
+The strictness and formality of S4 make it well suited for large teams such as Bioconductor, where shared classes like `SummarizedExperiment` and `IRanges` integrate hundreds of packages. Because `new()` runs `validObject()` and `@<-` checks slot classes automatically, both `-5` and `"unknown"` fail immediately with descriptive errors.
+
+### Exercise 4
+
+Below `RouteS4` in that chunk, define an S4 generic `combine_routes(x, y)` with two methods that dispatch on both arguments: one for two `RouteS4` objects that requires `x@dest == y@origin` and returns a new `RouteS4` from `x@origin` to `y@dest` with the sum of their flights, and one for a `RouteS4` and a `"numeric"` multiplier that scales `x@flights`. Test `combine_routes()` on two connecting legs (`"JFK"` to `"ORD"` with `2326` flights and `"ORD"` to `"SFO"` with `1500` flights) and on scaling `"JFK"` to `"LAX"` by `1.2`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-4
+#| echo: false
+learnr2::question(
+  "Below RouteS4 in that chunk, define an S4 generic combine_routes(x, y) with two methods that dispatch on both arguments: one for two RouteS4 objects that requires x@dest == y@origin and returns a new RouteS4 from x@origin to y@dest with the sum of their flights, and one for a RouteS4 and a \"numeric\" multiplier that scales x@flights. Test combine_routes() on two connecting legs (\"JFK\" to \"ORD\" with 2326 flights and \"ORD\" to \"SFO\" with 1500 flights) and on scaling \"JFK\" to \"LAX\" by 1.2. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-4-answer
+#| echo: true
+setGeneric("combine_routes", function(x, y) standardGeneric("combine_routes"))
+
+setMethod("combine_routes", c("RouteS4", "RouteS4"), function(x, y) {
+  stopifnot(x@dest == y@origin)
+  new("RouteS4", origin = x@origin, dest = y@dest, flights = x@flights + y@flights)
+})
+
+setMethod("combine_routes", c("RouteS4", "numeric"), function(x, y) {
+  new("RouteS4", origin = x@origin, dest = x@dest, flights = x@flights * y)
+})
+
+leg1 <- new("RouteS4", origin = "JFK", dest = "ORD", flights = 2326)
+leg2 <- new("RouteS4", origin = "ORD", dest = "SFO", flights = 1500)
+
+combine_routes(leg1, leg2)
+combine_routes(r_s4, 1.2)
+```
+
+###
+
+S3's `UseMethod()` dispatches on a single argument, whereas S4's multiple dispatch chooses a method from the classes of `x` and `y` together (`3826` combined flights for two `RouteS4` legs versus `13514.4` scaled flights for a `RouteS4` and a number). S4 tends to require more upfront design than S3, and that investment pays off on complex systems of interrelated objects.
+
+### Exercise 5
+
+Start a new chunk that inspects the S4 ecosystem inside **Matrix** (`"package:Matrix"`) and prints a one-row tibble summarizing five counts: total S4 classes, virtual classes, concrete classes, generics owned by **Matrix**, and total S4 methods across all generics in `"package:Matrix"`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-5
+#| echo: false
+learnr2::question(
+  "Start a new chunk that inspects the S4 ecosystem inside Matrix (\"package:Matrix\") and prints a one-row tibble summarizing five counts: total S4 classes, virtual classes, concrete classes, generics owned by Matrix, and total S4 methods across all generics in \"package:Matrix\". Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-5-answer
+#| echo: true
+mat_classes <- getClasses("package:Matrix", inherits = FALSE)
+mat_generics <- getGenerics("package:Matrix")
+mat_methods <- lapply(mat_generics@.Data, findMethods)
+
+tibble(
+  total_classes = length(mat_classes),
+  virtual_classes = sum(map_lgl(mat_classes, isVirtualClass)),
+  concrete_classes = sum(!map_lgl(mat_classes, isVirtualClass)),
+  matrix_generics = sum(mat_generics@package == "Matrix"),
+  total_methods = length(unlist(mat_methods, recursive = FALSE))
+)
+```
+
+###
+
+**Matrix** is the best example in R of a complex system of interrelated S4 objects, defining 108 classes (38 virtual and 70 concrete), 23 package generics, and 1,931 methods. The biggest challenge to using S4 at this scale is the combination of increased complexity and documentation scattered across R manuals, books, and websites.
+
+### Exercise 6
+
+Start a new chunk that filters `flights` to rows with non-missing `tailnum` and `dest`, builds a sparse 0/1 incidence matrix `plane_dest` with one row per unique plane and one column per unique destination (`x = 1` wherever a plane flew to a destination, without summing duplicates, or setting nonzero entries to `1`), and prints three things: `class(plane_dest)`, the first six superclasses from `extends(class(plane_dest))`, and `class(crossprod(plane_dest))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-6
+#| echo: false
+learnr2::question(
+  "Start a new chunk that filters flights to rows with non-missing tailnum and dest, builds a sparse 0/1 incidence matrix plane_dest with one row per unique plane and one column per unique destination (setting nonzero entries to 1), and prints three things: class(plane_dest), the first six superclasses from extends(class(plane_dest)), and class(crossprod(plane_dest)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-6-answer
+#| echo: true
+flights_routes <- flights |>
+  filter(!is.na(tailnum), !is.na(dest)) |>
+  distinct(tailnum, dest)
+
+planes_u <- unique(flights_routes$tailnum)
+dests_u <- unique(flights_routes$dest)
+
+plane_dest <- sparseMatrix(
+  i = match(flights_routes$tailnum, planes_u),
+  j = match(flights_routes$dest, dests_u),
+  x = 1,
+  dims = c(length(planes_u), length(dests_u))
+)
+
+class(plane_dest)
+head(extends(class(plane_dest)), 6)
+class(crossprod(plane_dest))
+```
+
+###
+
+Each concrete sparse class in **Matrix** inherits from virtual parents describing how data is stored (`CsparseMatrix` for column-compressed) and any structural restriction (`generalMatrix` for `dgCMatrix`). Calling `crossprod(plane_dest)` returns a `dsCMatrix` (`s` for symmetric) because S4's specialized method knows $X^T X$ is always symmetric and stores only one triangle.
+
+### Exercise 7
+
+Extend that chunk to convert `plane_dest` into a base R dense matrix `plane_dest_dense` and print a tibble comparing the non-zero proportion of `plane_dest`, its sparse byte size, its dense byte size, and the dense-to-sparse size ratio, followed by a `bench::mark()` comparison of `crossprod()` on both matrices (`check = FALSE`, selecting `expression`, `median`, and `mem_alloc`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-7
+#| echo: false
+learnr2::question(
+  "Extend that chunk to convert plane_dest into a base R dense matrix plane_dest_dense and print a tibble comparing the non-zero proportion of plane_dest, its sparse byte size, its dense byte size, and the dense-to-sparse size ratio, followed by a bench::mark() comparison of crossprod() on both matrices (check = FALSE, selecting expression, median, and mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-7-answer
+#| echo: true
+plane_dest_dense <- as.matrix(plane_dest)
+
+tibble(
+  nonzero_prop = round(nnzero(plane_dest) / length(plane_dest), 4),
+  sparse_bytes = as.numeric(obj_size(plane_dest)),
+  dense_bytes = as.numeric(obj_size(plane_dest_dense)),
+  size_ratio = round(dense_bytes / sparse_bytes, 2)
+)
+
+bench::mark(
+  S4_sparse = crossprod(plane_dest),
+  base_dense = crossprod(plane_dest_dense),
+  check = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Only 10.56% of the 420,472 plane-by-destination cells are nonzero, so `dgCMatrix` takes 534,672 bytes against 3,363,992 bytes for a base matrix (6.29 times smaller) and computes `crossprod()` more than twice as fast. S4 makes it easy to provide general methods for all inputs and specialized computational shortcuts where sparsity allows higher performance.
+
+### Exercise 8
+
+When does S4's sparse format stop saving memory? Start a new chunk with `set.seed(1)` that builds `800` by `800` 0/1 matrices across the nine non-zero proportions `c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95)` and prints a tibble with `density`, `base_mb` (size of the base `matrix` in megabytes, dividing bytes by `1e6`), and `s4_sparse_mb` (size of `as(m, "dgCMatrix")` in megabytes). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-8
+#| echo: false
+learnr2::question(
+  "When does S4's sparse format stop saving memory? Start a new chunk with set.seed(1) that builds 800 by 800 0/1 matrices across the nine non-zero proportions c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95) and prints a tibble with density, base_mb (size of the base matrix in megabytes, dividing bytes by 1e6), and s4_sparse_mb (size of as(m, \"dgCMatrix\") in megabytes). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-8-answer
+#| echo: true
+set.seed(1)
+densities <- c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95)
+
+matrix_sizes <- map(densities, \(d) {
+  m_dense <- matrix(0, nrow = 800, ncol = 800)
+  m_dense[sample.int(length(m_dense), round(length(m_dense) * d))] <- 1
+  m_sparse <- as(m_dense, "dgCMatrix")
+  tibble(
+    density = d,
+    base_mb = as.numeric(obj_size(m_dense)) / 1e6,
+    s4_sparse_mb = as.numeric(obj_size(m_sparse)) / 1e6
+  )
+}) |>
+  list_rbind()
+
+matrix_sizes
+```
+
+###
+
+A base numeric matrix always uses 8 bytes per cell (`5.12 MB` for 640,000 cells), whereas `dgCMatrix` stores both a 4-byte integer row index in `@i` and an 8-byte double in `@x` (`12` bytes per nonzero). Once nonzero density passes two-thirds (`8 / 12 = 66.7%`), S4's sparse representation actually takes *more* memory than a dense matrix (`5.15 MB` at 67% and `7.30 MB` at 95%).
+
+### Exercise 9
+
+Reshape that size table in the same chunk so that `base_mb` and `s4_sparse_mb` stack into one column of matrix representations and one column of sizes in megabytes, ready for plotting, and print the 18-row tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-9
+#| echo: false
+learnr2::question(
+  "Reshape that size table in the same chunk so that base_mb and s4_sparse_mb stack into one column of matrix representations and one column of sizes in megabytes, ready for plotting, and print the 18-row tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-9-answer
+#| echo: true
+set.seed(1)
+densities <- c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95)
+
+map(densities, \(d) {
+  m_dense <- matrix(0, nrow = 800, ncol = 800)
+  m_dense[sample.int(length(m_dense), round(length(m_dense) * d))] <- 1
+  m_sparse <- as(m_dense, "dgCMatrix")
+  tibble(
+    density = d,
+    base_mb = as.numeric(obj_size(m_dense)) / 1e6,
+    s4_sparse_mb = as.numeric(obj_size(m_sparse)) / 1e6
+  )
+}) |>
+  list_rbind() |>
+  pivot_longer(
+    c(base_mb, s4_sparse_mb),
+    names_to = "representation",
+    values_to = "size_mb"
+  )
+```
+
+###
+
+Reshaping with **[tidyr](https://tidyr.tidyverse.org/)** puts both matrix types into a single categorical column `representation`, so **[ggplot2](https://ggplot2.tidyverse.org/)** can map representation to color in one pass. At `0.02` density the sparse matrix uses just `0.158 MB`, less than a thirtieth of the `5.12 MB` dense matrix.
+
+### Exercise 10
+
+Pipe that reshaped table into a line-and-point plot with `density` on the x-axis, `size_mb` on the y-axis, and `representation` mapped to color. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: s4-versus-s3-10
+#| echo: false
+learnr2::question(
+  "Pipe that reshaped table into a line-and-point plot with density on the x-axis, size_mb on the y-axis, and representation mapped to color. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-10-answer
+#| echo: true
+#| fig-alt: "Line chart comparing memory size in megabytes of an 800 by 800 base dense matrix and an S4 sparse dgCMatrix as nonzero proportion rises from 0.02 to 0.95. The base matrix line stays flat at 5.12 MB while the sparse matrix line climbs linearly from 0.16 MB to 7.30 MB, crossing the dense line at 0.67."
+set.seed(1)
+densities <- c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95)
+
+map(densities, \(d) {
+  m_dense <- matrix(0, nrow = 800, ncol = 800)
+  m_dense[sample.int(length(m_dense), round(length(m_dense) * d))] <- 1
+  m_sparse <- as(m_dense, "dgCMatrix")
+  tibble(
+    density = d,
+    base_mb = as.numeric(obj_size(m_dense)) / 1e6,
+    s4_sparse_mb = as.numeric(obj_size(m_sparse)) / 1e6
+  )
+}) |>
+  list_rbind() |>
+  pivot_longer(
+    c(base_mb, s4_sparse_mb),
+    names_to = "representation",
+    values_to = "size_mb"
+  ) |>
+  ggplot(aes(x = density, y = size_mb, color = representation)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+The flat horizontal line at `5.12 MB` and the straight upward slope of `s4_sparse_mb` make the trade-off unmistakable: sparse S4 storage scales strictly with nonzero entries rather than matrix dimensions. Next we will label the percentages, mark the two-thirds break-even point, and polish the chart for readers.
+
+### Exercise 11
+
+Improve the plot. Format the x-axis as percentages with **[scales](https://scales.r-lib.org/)**, add a dashed vertical line at `2 / 3` marking the break-even density, name the two lines `"Base dense matrix"` and `"S4 sparse matrix (dgCMatrix)"`, and give the axes clear labels with units. Add a title, a takeaway subtitle stating where sparse storage stops saving memory, a source caption, and `theme_minimal()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: s4-versus-s3-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format the x-axis as percentages with scales, add a dashed vertical line at 2 / 3 marking the break-even density, name the two lines \"Base dense matrix\" and \"S4 sparse matrix (dgCMatrix)\", and give the axes clear labels with units. Add a title, a takeaway subtitle stating where sparse storage stops saving memory, a source caption, and theme_minimal(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s4-versus-s3-11-answer
+#| echo: true
+#| fig-alt: "Polished line chart of memory footprint in megabytes by nonzero percentage for an 800 by 800 base dense matrix versus an S4 sparse dgCMatrix, with a dashed vertical line at 66.7%. Below 66.7% nonzero, S4 dgCMatrix saves up to 97% of memory, whereas above 66.7% its index overhead makes it larger than a base matrix."
+set.seed(1)
+densities <- c(0.02, 0.05, 0.10, 0.20, 0.35, 0.50, 0.67, 0.80, 0.95)
+
+map(densities, \(d) {
+  m_dense <- matrix(0, nrow = 800, ncol = 800)
+  m_dense[sample.int(length(m_dense), round(length(m_dense) * d))] <- 1
+  m_sparse <- as(m_dense, "dgCMatrix")
+  tibble(
+    density = d,
+    base_mb = as.numeric(obj_size(m_dense)) / 1e6,
+    s4_sparse_mb = as.numeric(obj_size(m_sparse)) / 1e6
+  )
+}) |>
+  list_rbind() |>
+  pivot_longer(
+    c(base_mb, s4_sparse_mb),
+    names_to = "representation",
+    values_to = "size_mb"
+  ) |>
+  ggplot(aes(x = density, y = size_mb, color = representation)) +
+  geom_vline(xintercept = 2 / 3, linetype = "dashed", color = "grey45") +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_x_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(labels = scales::label_number(suffix = " MB")) +
+  scale_color_discrete(
+    labels = c(
+      base_mb = "Base dense matrix",
+      s4_sparse_mb = "S4 sparse matrix (dgCMatrix)"
+    )
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Memory Footprint of Dense Base Matrices vs. S4 Sparse Matrices",
+    subtitle = "S4 dgCMatrix saves memory below 66.7% nonzero entries, then costs more due to row-index slots",
+    x = "Nonzero Entries (%)",
+    y = "Object Size",
+    color = NULL,
+    caption = "Source: Empirical measurements on 800 x 800 matrices with Matrix and lobstr"
+  )
+```
+
+###
+
+That 66.7% break-even explains why **Matrix** defines dozens of concrete S4 classes (`dgeMatrix` for dense general matrices alongside `dgCMatrix` for sparse ones) rather than forcing one representation onto every problem. Clean up any earlier scratch chunks in `analysis.qmd` if you wish so your rendered report keeps this finished plot cleanly before committing.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Compare S3 and S4 trade-offs
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: s4-versus-s3-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Compare S3 and S4 trade-offs In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+8b4d2e1 (HEAD -> main, origin/main) Compare S3 and S4 trade-offs
+3a9f10c Add setup chunk
+1e7c04b Initial commit
+```
+
+###
+
+S3 and S4 share functional generic-function dispatch, differing mainly in how much upfront structure the system enforces. Next we compare S3 against a fundamentally different paradigm: encapsulated mutable objects in **R6**.
+
+## R6 versus S3
+
+**R6** is a profoundly different object-oriented system from S3 and S4 because it is built on encapsulated objects with reference semantics rather than generic functions with copy-on-modify semantics. This topic explores namespacing, threading state, and method chaining, then benchmarks a 1,000-step flight-arrival simulation in S3 and **R6** to find the state size where in-place mutation overtakes functional copying.
+
+### Exercise 1
+
+Start a new chunk that compares S3's global generic signature against **R6**'s local method namespace. Define `summary.route_s3(object, digits = 1, ...)` returning `round(object$flights / 365, digits)` and an `R6Class("RouteR6", ...)` with fields `origin`, `dest`, and `flights` plus a `$summarize(digits = 1)` method returning the same daily average. Call both on `"JFK"` to `"LAX"` (`11262` flights) with a *misspelled* argument `dgits = 2`, wrapping the **R6** call in `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that compares S3's global generic signature against R6's local method namespace. Define summary.route_s3(object, digits = 1, ...) returning round(object$flights / 365, digits) and an R6Class(\"RouteR6\", ...) with fields origin, dest, and flights plus a $summarize(digits = 1) method returning the same daily average. Call both on \"JFK\" to \"LAX\" (11262 flights) with a misspelled argument dgits = 2, wrapping the R6 call in tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-1-answer
+#| echo: true
+new_route_s3 <- function(origin, dest, flights) {
+  structure(list(origin = origin, dest = dest, flights = flights), class = "route_s3")
+}
+
+summary.route_s3 <- function(object, digits = 1, ...) {
+  round(object$flights / 365, digits)
+}
+
+RouteR6 <- R6Class("RouteR6", list(
+  origin = NULL,
+  dest = NULL,
+  flights = NULL,
+  initialize = function(origin, dest, flights) {
+    self$origin <- origin
+    self$dest <- dest
+    self$flights <- flights
+  },
+  summarize = function(digits = 1) {
+    round(self$flights / 365, digits)
+  }
+))
+
+r3 <- new_route_s3("JFK", "LAX", 11262)
+r6 <- RouteR6$new("JFK", "LAX", 11262)
+
+summary(r3, dgits = 2)
+tryCatch(r6$summarize(dgits = 2), error = conditionMessage)
+```
+
+###
+
+Generic functions live in a global namespace so every model or object can share uniform verbs like `summary()`, yet S3 generics generally need `...` to pass extra arguments, causing `dgits = 2` to fail silently and return `30.9` instead of `30.85`. **R6** methods are scoped locally to the object, so `$summarize()` needs no `...` and catches the unused argument immediately.
+
+### Exercise 2
+
+Start a new chunk that implements the chapter's S3 stack: `new_stack(items = list())` returning a `"stack"` object, `push(x, y)` appending `list(y)` to `x$items`, and `pop(x)` removing the last element and returning `list(item = item, x = x)`. Push `10` and `20` onto a new stack `s`, call `out <- pop(s)`, update `s <- out$x`, and print `out$item` and `s`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-2
+#| echo: false
+learnr2::question(
+  "Start a new chunk that implements the chapter's S3 stack: new_stack(items = list()) returning a \"stack\" object, push(x, y) appending list(y) to x$items, and pop(x) removing the last element and returning list(item = item, x = x). Push 10 and 20 onto a new stack s, call out <- pop(s), update s <- out$x, and print out$item and s. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-2-answer
+#| echo: true
+new_stack <- function(items = list()) {
+  structure(list(items = items), class = "stack")
+}
+
+push <- function(x, y) {
+  x$items <- c(x$items, list(y))
+  x
+}
+
+pop <- function(x) {
+  n <- length(x$items)
+  item <- x$items[[n]]
+  x$items <- x$items[-n]
+  list(item = item, x = x)
+}
+
+s <- new_stack()
+s <- push(s, 10)
+s <- push(s, 20)
+
+out <- pop(s)
+out$item
+s <- out$x
+s
+```
+
+###
+
+Because `pop()` cannot modify its S3 input in place, it must return both the popped value (`20`) and the updated stack containing `10`. This awkward pattern is called *threading state* (or *accumulator programming*) because you have to thread the modified object all the way back to where it lives.
+
+### Exercise 3
+
+Extend that stack chunk to unpack a second `pop(s)` call in one step with **zeallot**'s multi-assign operator (`c(value, s) %<-% pop(s)`), then print `value` and `length(s$items)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-3
+#| echo: false
+learnr2::question(
+  "Extend that stack chunk to unpack a second pop(s) call in one step with zeallot's multi-assign operator (c(value, s) %<-% pop(s)), then print value and length(s$items). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-3-answer
+#| echo: true
+c(value, s) %<-% pop(s)
+value
+length(s$items)
+```
+
+###
+
+Destructuring bind with `%<-%` assigns `value` (`10`) and the emptied stack (`length(s$items)` equal to `0`) in a single line. That makes the local syntax cleaner, though any outer function calling `pop()` deeply still has to return the updated stack alongside its result.
+
+### Exercise 4
+
+Start a new chunk that implements the chapter's `Stack` class in **R6** with `items = list()`, `$push(x)` appending `list(x)` to `self$items` and returning `invisible(self)`, `$pop()` removing and returning the last item, and `$length()` returning `length(self$items)`. Create `s <- Stack$new()`, use `$` method chaining to push `10`, push `20`, and pop once in a single expression, and then print `s$length()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-4
+#| echo: false
+learnr2::question(
+  "Start a new chunk that implements the chapter's Stack class in R6 with items = list(), $push(x) appending list(x) to self$items and returning invisible(self), $pop() removing and returning the last item, and $length() returning length(self$items). Create s <- Stack$new(), use $ method chaining to push 10, push 20, and pop once in a single expression, and then print s$length(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-4-answer
+#| echo: true
+Stack <- R6Class("Stack", list(
+  items = list(),
+  push = function(x) {
+    self$items <- c(self$items, list(x))
+    invisible(self)
+  },
+  pop = function() {
+    item <- self$items[[self$length()]]
+    self$items <- self$items[-self$length()]
+    item
+  },
+  length = function() {
+    length(self$items)
+  }
+))
+
+s <- Stack$new()
+s$
+  push(10)$
+  push(20)$
+  pop()
+s$length()
+```
+
+###
+
+Returning `invisible(self)` from side-effect methods lets `$` work as a left-to-right method-chaining operator without `|>`, popping `20` while modifying `s` in place (`s$length()` is `1`). Method chaining gives helpful autocomplete, although unlike S3 generics only the author of the class can add new methods.
+
+### Exercise 5
+
+Below that code in the same chunk, test the hidden cost of reference semantics: assign `s_alias <- s` and `s_clone <- s$clone()`, call `s$push(99)`, and print a named integer vector comparing `s$length()`, `s_alias$length()`, and `s_clone$length()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-5
+#| echo: false
+learnr2::question(
+  "Below that code in the same chunk, test the hidden cost of reference semantics: assign s_alias <- s and s_clone <- s$clone(), call s$push(99), and print a named integer vector comparing s$length(), s_alias$length(), and s_clone$length(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-5-answer
+#| echo: true
+s_alias <- s
+s_clone <- s$clone()
+s$push(99)
+
+c(
+  original = s$length(),
+  alias = s_alias$length(),
+  clone = s_clone$length()
+)
+```
+
+###
+
+Pushing `99` onto `s` silently changes `s_alias` to length `2` as well, whereas `s_clone` stays at length `1`. Switching **ggplot2** scales from S3 to **R6** eliminated threading state across facets and layers, yet forgetting `$clone()` initially caused independent plots to share mutable scale state!
+
+### Exercise 6
+
+Now let's test when **R6** mutability pays off in performance. Start a new chunk that builds two flight-arrival counters for a vector of aircraft `keys`: an S3 constructor `new_tracker_s3(keys)` storing a named list of zeros updated by `record_s3(x, key, val)`, and an **R6** class `TrackerR6` storing counts in an internal environment (`list2env(..., parent = emptyenv())`) updated in place by `$record(key, val)`. Test both on the first `20` non-missing `tailnum` arrivals in `flights` across those planes' unique IDs and verify with `identical()` that both record the same count for the first plane. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-6
+#| echo: false
+learnr2::question(
+  "Now let's test when R6 mutability pays off in performance. Start a new chunk that builds two flight-arrival counters for a vector of aircraft keys: an S3 constructor new_tracker_s3(keys) storing a named list of zeros updated by record_s3(x, key, val), and an R6 class TrackerR6 storing counts in an internal environment (list2env(..., parent = emptyenv())) updated in place by $record(key, val). Test both on the first 20 non-missing tailnum arrivals in flights across those planes' unique IDs and verify with identical() that both record the same count for the first plane. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-6-answer
+#| echo: true
+new_tracker_s3 <- function(keys) {
+  structure(
+    setNames(as.list(rep(0, length(keys))), keys),
+    class = "tracker_s3"
+  )
+}
+
+record_s3 <- function(x, key, val) {
+  x[[key]] <- x[[key]] + val
+  x
+}
+
+TrackerR6 <- R6Class("TrackerR6", list(
+  counts = NULL,
+  initialize = function(keys) {
+    self$counts <- list2env(
+      setNames(as.list(rep(0, length(keys))), keys),
+      parent = emptyenv()
+    )
+  },
+  record = function(key, val) {
+    self$counts[[key]] <- self$counts[[key]] + val
+    invisible(self)
+  }
+))
+
+sample_arrivals <- flights |>
+  filter(!is.na(tailnum)) |>
+  slice_head(n = 20) |>
+  pull(tailnum)
+
+sample_keys <- unique(sample_arrivals)
+
+t_s3 <- new_tracker_s3(sample_keys)
+t_r6 <- TrackerR6$new(sample_keys)
+for (tl in sample_arrivals) {
+  t_s3 <- record_s3(t_s3, tl, 1)
+  t_r6$record(tl, 1)
+}
+
+identical(t_s3[[sample_keys[1]]], t_r6$counts[[sample_keys[1]]])
+```
+
+###
+
+Both trackers accumulate identical flight counts, yet their memory mechanics differ on every arrival. Passing `t_s3` into `record_s3()` bumps the named list's reference count so `x[[key]] <- ...` copies the list wrapper, whereas `t_r6$counts` is an environment modified in place.
+
+### Exercise 7
+
+Extend that chunk with helper functions `run_s3(keys, step_keys)` and `run_r6(keys, step_keys)` that initialize a tracker and run a loop over `step_keys`, then use `bench::mark()` (`iterations = 5`, `filter_gc = FALSE`) to compare `1,000` arrival steps at `10` tracked planes versus `1,000` tracked planes (using real unique `tailnum` values from `flights`), printing `expression`, `median`, and `mem_alloc` for each benchmark. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-7
+#| echo: false
+learnr2::question(
+  "Extend that chunk with helper functions run_s3(keys, step_keys) and run_r6(keys, step_keys) that initialize a tracker and run a loop over step_keys, then use bench::mark() (iterations = 5, filter_gc = FALSE) to compare 1,000 arrival steps at 10 tracked planes versus 1,000 tracked planes (using real unique tailnum values from flights), printing expression, median, and mem_alloc for each benchmark. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-7-answer
+#| echo: true
+run_s3 <- function(keys, step_keys) {
+  tr <- new_tracker_s3(keys)
+  for (ky in step_keys) tr <- record_s3(tr, ky, 1)
+  tr[[1]]
+}
+
+run_r6 <- function(keys, step_keys) {
+  tr <- TrackerR6$new(keys)
+  for (ky in step_keys) tr$record(ky, 1)
+  tr$counts[[keys[1]]]
+}
+
+invisible(run_s3(c("a", "b"), c("a", "b")))
+invisible(run_r6(c("a", "b"), c("a", "b")))
+
+all_planes <- flights |>
+  filter(!is.na(tailnum)) |>
+  distinct(tailnum) |>
+  pull(tailnum)
+
+keys_10 <- all_planes[1:10]
+steps_10 <- keys_10[(seq_len(1000) - 1L) %% 10 + 1L]
+bench::mark(
+  S3_10 = run_s3(keys_10, steps_10),
+  R6_10 = run_r6(keys_10, steps_10),
+  iterations = 5,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+
+keys_1000 <- all_planes[1:1000]
+steps_1000 <- keys_1000[(seq_len(1000) - 1L) %% 1000 + 1L]
+bench::mark(
+  S3_1000 = run_s3(keys_1000, steps_1000),
+  R6_1000 = run_r6(keys_1000, steps_1000),
+  iterations = 5,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+At 10 tracked planes, S3 is actually *faster* than **R6** because copying a 10-element list across 1,000 steps allocates only about 13 KB and avoids `$` environment-method lookup overhead! At 1,000 planes, S3 copies a 1,000-pointer list on every single step—allocating roughly 7.7 MB (`7.69 MB`) compared with about 33 KB for **R6**—and falls behind by more than a factor of two.
+
+### Exercise 8
+
+Start a new chunk that runs that 1,000-step benchmark across six fleet sizes, `c(10, 50, 150, 300, 600, 1000)` planes from `all_planes`, storing `n_planes`, `system` (`"S3"` or `"R6"`), `median_ms` (median time in milliseconds), and `mem_kb` (allocated memory in kilobytes) in a 12-row tibble `sim_bench`, and prints `sim_bench`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-8
+#| echo: false
+learnr2::question(
+  "Start a new chunk that runs that 1,000-step benchmark across six fleet sizes, c(10, 50, 150, 300, 600, 1000) planes from all_planes, storing n_planes, system (\"S3\" or \"R6\"), median_ms (median time in milliseconds), and mem_kb (allocated memory in kilobytes) in a 12-row tibble sim_bench, and prints sim_bench. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-8-answer
+#| echo: true
+fleet_sizes <- c(10, 50, 150, 300, 600, 1000)
+
+sim_bench <- map(fleet_sizes, \(k) {
+  keys <- all_planes[seq_len(k)]
+  step_keys <- keys[(seq_len(1000) - 1L) %% k + 1L]
+  bm <- bench::mark(
+    S3 = run_s3(keys, step_keys),
+    R6 = run_r6(keys, step_keys),
+    iterations = 5,
+    filter_gc = FALSE
+  )
+  tibble(
+    n_planes = k,
+    system = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000,
+    mem_kb = as.numeric(bm$mem_alloc) / 1024
+  )
+}) |>
+  list_rbind()
+
+sim_bench
+```
+
+###
+
+Look at `mem_kb` as `n_planes` grows from `10` to `1,000`: S3's memory allocation climbs linearly to `7,875 KB` (nearly 8 MB for 1,000 scalar updates), while **R6** allocates only `33 KB` for the initial environment setup and zero copies during the loop. Meanwhile **R6**'s median runtime stays nearly flat across every fleet size while S3 climbs steadily.
+
+### Exercise 9
+
+Below `sim_bench` in that chunk, reshape `sim_bench` wider by `system` so you can compute `s3_to_r6_time` (`median_ms_S3 / median_ms_R6`, rounded to 2 decimal places) and `s3_mem_kb` alongside `r6_mem_kb` (rounded to 1 decimal place), and print the six-row comparison table. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: r6-versus-s3-9
+#| echo: false
+learnr2::question(
+  "Below sim_bench in that chunk, reshape sim_bench wider by system so you can compute s3_to_r6_time (median_ms_S3 / median_ms_R6, rounded to 2 decimal places) and s3_mem_kb alongside r6_mem_kb (rounded to 1 decimal place), and print the six-row comparison table. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-9-answer
+#| echo: true
+sim_bench |>
+  pivot_wider(
+    names_from = system,
+    values_from = c(median_ms, mem_kb)
+  ) |>
+  mutate(
+    s3_to_r6_time = round(median_ms_S3 / median_ms_R6, 2),
+    s3_mem_kb = round(mem_kb_S3, 1),
+    r6_mem_kb = round(mem_kb_R6, 1)
+  ) |>
+  select(n_planes, s3_to_r6_time, s3_mem_kb, r6_mem_kb)
+```
+
+###
+
+When `s3_to_r6_time` is below `1.00` (at `10` and `50` planes), S3's copy-on-modify is both safer and faster than **R6**, confirming Hadley Wickham's rule to default to S3. Once tracked state grows past roughly 150–300 items, copying the list 1,000 times pushes `s3_to_r6_time` well above `1.00` and allocates over 200 times as much memory at `1,000` planes.
+
+### Exercise 10
+
+Replace that summary table at the bottom of the chunk with a rough line-and-point plot of `median_ms` on the y-axis against `n_planes` on the x-axis, colored by `system`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: r6-versus-s3-10
+#| echo: false
+learnr2::question(
+  "Replace that summary table at the bottom of the chunk with a rough line-and-point plot of median_ms on the y-axis against n_planes on the x-axis, colored by system. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-10-answer
+#| echo: true
+#| fig-alt: "Line chart of median runtime in milliseconds for 1,000 state updates across fleet sizes from 10 to 1,000 aircraft in S3 and R6. S3 starts faster at 10 and 50 aircraft, crosses above R6 near 150 to 300 aircraft, and climbs to roughly twice R6's flat runtime at 1,000 aircraft."
+sim_bench |>
+  ggplot(aes(x = n_planes, y = median_ms, color = system)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+The two crossing curves capture the runtime trade-off between functional and encapsulated object-oriented programming in R: S3 has lower per-call overhead on small objects, while **R6** scales in constant time per update regardless of how many items the object holds. Now let's polish this graphic for publication.
+
+### Exercise 11
+
+Improve the plot. Format the x-axis with comma labels and the y-axis with `" ms"` labels, name the two series `"R6 (in-place environment)"` and `"S3 (copy-on-modify list)"`, and apply `theme_minimal()`. Add a title, a takeaway subtitle describing the small-state versus large-state crossover, human-readable axis titles, and a source caption. Clean up any temporary scratch chunks in `analysis.qmd` so your rendered page displays your two finished plots cleanly. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: r6-versus-s3-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format the x-axis with comma labels and the y-axis with \" ms\" labels, name the two series \"R6 (in-place environment)\" and \"S3 (copy-on-modify list)\", and apply theme_minimal(). Add a title, a takeaway subtitle describing the small-state versus large-state crossover, human-readable axis titles, and a source caption. Clean up any temporary scratch chunks in analysis.qmd so your rendered page displays your two finished plots cleanly. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: r6-versus-s3-11-answer
+#| echo: true
+#| fig-alt: "Polished line chart comparing median runtime in milliseconds across 1,000 arrival updates for fleet sizes from 10 to 1,000 aircraft between S3 copy-on-modify lists and R6 in-place environments. S3 runs faster on small fleets of 10 to 50 planes, while R6 stays nearly flat and runs roughly twice as fast by 1,000 planes."
+sim_bench |>
+  ggplot(aes(x = n_planes, y = median_ms, color = system)) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_number(suffix = " ms")) +
+  scale_color_discrete(
+    labels = c(
+      R6 = "R6 (in-place environment)",
+      S3 = "S3 (copy-on-modify list)"
+    )
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Runtime of 1,000 State Updates in S3 vs. R6 by Object Size",
+    subtitle = "S3 is faster on small state, while R6 stays flat and wins once state grows past a few hundred items",
+    x = "Tracked Aircraft in State Object",
+    y = "Median Runtime (1,000 Updates)",
+    color = NULL,
+    caption = "Source: bench::mark() simulation on nycflights13 aircraft tail numbers"
+  )
+```
+
+###
+
+Defaulting to S3 gives you idiomatic generic functions, safe copy-on-modify values, and fast performance on small objects, while **R6** is ready whenever repeated updates to large stateful objects make threading state painful or expensive. Together with S4 for large, strictly validated multi-dispatch hierarchies like **Matrix**, each toolkit earns its place in R.
+
+## Summary
+
+This tutorial covered [Chapter 16: Trade-offs](https://adv-r.hadley.nz/oo-tradeoffs.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned when to choose S3, S4, or **R6** by comparing S3 and S4 validation, multiple dispatch, and **Matrix** sparse representations on flight routes, and by benchmarking S3 copy-on-modify state updates against **R6** in-place mutation across a 1,000-step simulation.
+
+For a deeper look at encapsulated classes, cloning, and active bindings, read the **R6** vignette [Introduction to R6](https://r6.r-lib.org/articles/Introduction.html). To see how a large S4 class hierarchy organizes sparse and dense linear algebra in practice, browse the vignettes on the [Matrix CRAN page](https://cran.r-project.org/package=Matrix).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/oo-tradeoffs/blob/main/analysis.qmd
+```
+
+###
+
+Strong naming conventions around S3 generics like `summary()` and `predict()` let R's modeling packages share one uniform interface, while helper code inside a package should usually stay regular functions rather than tiny methods.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/oo-tradeoffs/
+```
+
+###
+
+Whenever you design a class in **R6** whose methods modify `self` in place, remember to document its reference semantics clearly and call `$clone()` before branching independent copies.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "oo-tradeoffs")
+```

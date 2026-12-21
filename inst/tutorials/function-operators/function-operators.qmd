@@ -1,0 +1,1345 @@
+---
+title: "Function Operators"
+subtitle: "Rescuing 26 single-origin airport regressions in NYC flights with safely() and possibly(), and cutting recursive Fibonacci from exponential to linear time with memoise() and custom operators."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 11
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(memoise)
+library(bench)
+library(lobstr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 11: Function operators](https://adv-r.hadley.nz/function-operators.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how function operators wrap existing functions to capture errors and warnings with `safely()`, `possibly()`, and `quietly()`, cache overlapping subproblems with `memoise()`, and factor out cross-cutting concerns like call counting, progress reporting, and rate limiting.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `function-operators`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Function Operators"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named function-operators. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Function Operators\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+A *function operator* is a function that takes one or more functions as input and returns a modified function as output. If you have used Python, decorators are another name for function operators.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[memoise](https://memoise.r-lib.org/)**, **[bench](https://bench.r-lib.org/)**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, memoise, bench, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(memoise)
+library(bench)
+library(lobstr)
+```
+
+###
+
+Function operators are a special kind of function factory whose input is itself a function, and they shine when paired with functionals like `map()` from **[purrr](https://purrr.tidyverse.org/)** (loaded by **tidyverse**). Instead of tangling error handling, caching, or logging inside a `for` loop, you wrap the worker function cleanly before passing it to `map()`.
+
+## Capturing errors
+
+When a functional iterates over dozens of groups, one incompatible group aborts the entire call and discards every completed result. This topic uses `safely()`, `possibly()`, and `quietly()` from **purrr** to fit delay regressions across all 105 destinations in `flights` from **nycflights13**, rescuing 26 single-origin routes that a naive pipeline throws away.
+
+### Exercise 1
+
+Start a new chunk that writes the chapter's `chatty()` function operator: take a function `f`, call `force(f)`, and return `function(x, ...)` that calls `message("Processing ", x)` and then `f(x, ...)`. Pass `chatty(function(x) x^2)` to `map_dbl(c(3, 2, 1), ...)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that writes the chapter's chatty() function operator: take a function f, call force(f), and return function(x, ...) that calls message(\"Processing \", x) and then f(x, ...). Pass chatty(function(x) x^2) to map_dbl(c(3, 2, 1), ...). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-1-answer
+#| echo: true
+chatty <- function(f) {
+  force(f)
+  function(x, ...) {
+    message("Processing ", x)
+    f(x, ...)
+  }
+}
+
+map_dbl(c(3, 2, 1), chatty(function(x) x^2))
+```
+
+###
+
+`chatty()` wraps any function so you get a window into how functionals like `map_dbl()` step through `3`, `2`, and `1` to return `9`, `4`, and `1`. Calling `force(f)` eagerly evaluates `f` when `chatty()` is called so lazy evaluation cannot swap in a different function before the returned closure runs.
+
+### Exercise 2
+
+Replace the code in that chunk to define `x <- list(c(0.512, 0.165, 0.717), c(0.064, 0.781, 0.427), c(0.890, 0.785, 0.495), "oops")`, catch the failure of `map_dbl(x, sum)` with `tryCatch(map_dbl(x, sum), error = conditionMessage)`, and then set `safe_sum <- safely(sum)` and inspect `str(safe_sum(x[[1]]))` and `str(safe_sum(x[[4]]))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to define x <- list(c(0.512, 0.165, 0.717), c(0.064, 0.781, 0.427), c(0.890, 0.785, 0.495), \"oops\"), catch the failure of map_dbl(x, sum) with tryCatch(map_dbl(x, sum), error = conditionMessage), and then set safe_sum <- safely(sum) and inspect str(safe_sum(x[[1]])) and str(safe_sum(x[[4]])). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-2-answer
+#| echo: true
+x <- list(
+  c(0.512, 0.165, 0.717),
+  c(0.064, 0.781, 0.427),
+  c(0.890, 0.785, 0.495),
+  "oops"
+)
+
+tryCatch(map_dbl(x, sum), error = conditionMessage)
+
+safe_sum <- safely(sum)
+str(safe_sum(x[[1]]))
+str(safe_sum(x[[4]]))
+```
+
+###
+
+With a bare functional, element 4 (`"oops"`) aborts `map_dbl()` and discards the first three sums, whereas `safely()` transforms `sum()` to turn errors into data. A function wrapped by `safely()` always returns a two-element list of `result` and `error`: on `x[[1]]` `result` is `1.394` and `error` is `NULL`, while on `"oops"` `result` is `NULL` and `error` holds the `simpleError` object.
+
+### Exercise 3
+
+Replace the code in that chunk to turn `map(x, safely(sum))` inside out with `out <- transpose(map(x, safely(sum)))`, compute `ok <- map_lgl(out$error, is.null)`, and return a list containing `failed_input = x[!ok]`, `good_sums = list_c(out$result[ok])`, and `with_possibly = map_dbl(x, possibly(sum, otherwise = NA_real_))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to turn map(x, safely(sum)) inside out with out <- transpose(map(x, safely(sum))), compute ok <- map_lgl(out$error, is.null), and return a list containing failed_input = x[!ok], good_sums = list_c(out$result[ok]), and with_possibly = map_dbl(x, possibly(sum, otherwise = NA_real_)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-3-answer
+#| echo: true
+x <- list(
+  c(0.512, 0.165, 0.717),
+  c(0.064, 0.781, 0.427),
+  c(0.890, 0.785, 0.495),
+  "oops"
+)
+
+out <- transpose(map(x, safely(sum)))
+ok <- map_lgl(out$error, is.null)
+
+list(
+  failed_input = x[!ok],
+  good_sums = list_c(out$result[ok]),
+  with_possibly = map_dbl(x, possibly(sum, otherwise = NA_real_))
+)
+```
+
+###
+
+Calling `transpose()` reshapes four two-element lists into one list of four `result` slots and one list of four `error` slots, letting `ok` separate `"oops"` from the three valid sums (`1.394`, `1.272`, `2.170`). When an obvious sentinel like `NA_real_` suffices and you do not need the error object itself, `possibly()` returns `c(1.394, 1.272, 2.170, NA)` directly inside `map_dbl()`.
+
+### Exercise 4
+
+Replace the code in that chunk to inspect the source code of `possibly()` by evaluating `possibly` without parentheses, and then test base R's `Vectorize()` function operator on `clamp_zero <- function(d) if (d < 0) 0 else d` by calling `Vectorize(clamp_zero)(c(-12, 0, 25))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect the source code of possibly() by evaluating possibly without parentheses, and then test base R's Vectorize() function operator on clamp_zero <- function(d) if (d < 0) 0 else d by calling Vectorize(clamp_zero)(c(-12, 0, 25)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-4-answer
+#| echo: true
+possibly
+
+clamp_zero <- function(d) if (d < 0) 0 else d
+Vectorize(clamp_zero)(c(-12, 0, 25))
+```
+
+###
+
+Reading `possibly()`'s body shows the exact function-operator pattern: it converts `.f` with `as_mapper()`, calls `force(otherwise)`, and returns `function(...)` wrapping `.f(...)` in `tryCatch()` so any error returns `otherwise`. Base R's `Vectorize()` is another function operator, wrapping a scalar `if` function in `mapply()` so `clamp_zero()` evaluates element-by-element to `0`, `0`, and `25` instead of failing on a length-3 condition.
+
+### Exercise 5
+
+Now test per-destination regression across all 105 airports in `flights`. Start a new chunk that splits `flights` with `by_dest <- split(flights, flights$dest)`, defines `fit_origin <- function(df) lm(arr_delay ~ dep_delay + origin, data = df)` to model arrival delay from departure delay while controlling for NYC departure airport, and returns `list(destinations = length(by_dest), error = tryCatch(map(by_dest, fit_origin), error = conditionMessage))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-5
+#| echo: false
+learnr2::question(
+  "Now test per-destination regression across all 105 airports in flights. Start a new chunk that splits flights with by_dest <- split(flights, flights$dest), defines fit_origin <- function(df) lm(arr_delay ~ dep_delay + origin, data = df) to model arrival delay from departure delay while controlling for NYC departure airport, and returns list(destinations = length(by_dest), error = tryCatch(map(by_dest, fit_origin), error = conditionMessage)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-5-answer
+#| echo: true
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) {
+  lm(arr_delay ~ dep_delay + origin, data = df)
+}
+
+list(
+  destinations = length(by_dest),
+  error = tryCatch(map(by_dest, fit_origin), error = conditionMessage)
+)
+```
+
+###
+
+`map(by_dest, fit_origin)` crashes at index 1 (`ABQ`, Albuquerque) because `contrasts<-` requires every factor predictor to have at least two levels, and only JFK flew to `ABQ` in 2013. Without an error-capturing operator, that first single-origin airport aborts all `105` destination regressions.
+
+### Exercise 6
+
+Replace the code in that chunk to wrap `fit_origin()` with `safely()` and `transpose()`: compute `models <- transpose(map(by_dest, safely(fit_origin)))` and `ok <- map_lgl(models$error, is.null)`, and return a list with `succeeded = sum(ok)`, `failed = sum(!ok)`, and `messages = unique(map_chr(models$error[!ok], conditionMessage))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to wrap fit_origin() with safely() and transpose(): compute models <- transpose(map(by_dest, safely(fit_origin))) and ok <- map_lgl(models$error, is.null), and return a list with succeeded = sum(ok), failed = sum(!ok), and messages = unique(map_chr(models$error[!ok], conditionMessage)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-6-answer
+#| echo: true
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) {
+  lm(arr_delay ~ dep_delay + origin, data = df)
+}
+
+models <- transpose(map(by_dest, safely(fit_origin)))
+ok <- map_lgl(models$error, is.null)
+
+list(
+  succeeded = sum(ok),
+  failed = sum(!ok),
+  messages = unique(map_chr(models$error[!ok], conditionMessage))
+)
+```
+
+###
+
+Combining `map()` with `safely()` and `transpose()` fits `77` destination regressions cleanly and isolates `28` failed destinations, all sharing the single-level `contrasts` error. You keep every working `lm` object in `models$result[ok]` while retaining `by_dest[!ok]` to inspect what went wrong.
+
+### Exercise 7
+
+Diagnose how the `28` failed destinations differ from the `77` succeeded ones. Replace the code in that chunk to build a per-destination tibble (`dest`, `flights = map_int(by_dest, nrow)`, `distance = map_dbl(by_dest, \(df) mean(df$distance))`, `origin_ok = ok`), print its summary by `origin_ok` (`routes = n()`, `total_flights = sum(flights)`, `med_distance = round(median(distance))`, `pct_over_1500 = round(mean(distance > 1500), 2)`), and also print the top 5 failed destinations by `flights`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-7
+#| echo: false
+learnr2::question(
+  "Diagnose how the 28 failed destinations differ from the 77 succeeded ones. Replace the code in that chunk to build a per-destination tibble (dest, flights = map_int(by_dest, nrow), distance = map_dbl(by_dest, \\(df) mean(df$distance)), origin_ok = ok), print its summary by origin_ok (routes = n(), total_flights = sum(flights), med_distance = round(median(distance)), pct_over_1500 = round(mean(distance > 1500), 2)), and also print the top 5 failed destinations by flights. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-7-answer
+#| echo: true
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) {
+  lm(arr_delay ~ dep_delay + origin, data = df)
+}
+ok <- map_lgl(transpose(map(by_dest, safely(fit_origin)))$error, is.null)
+
+dest_diag <- tibble(
+  dest = names(by_dest),
+  flights = map_int(by_dest, nrow),
+  distance = map_dbl(by_dest, \(df) mean(df$distance)),
+  origin_ok = ok
+)
+
+dest_diag |>
+  summarize(
+    routes = n(),
+    total_flights = sum(flights),
+    med_distance = round(median(distance)),
+    pct_over_1500 = round(mean(distance > 1500), 2),
+    .by = origin_ok
+  )
+
+dest_diag |>
+  filter(!origin_ok) |>
+  arrange(desc(flights)) |>
+  head(5)
+```
+
+###
+
+Those `28` single-origin destinations account for `7,464` flights and skew heavily long-haul: their median distance is `1,270` miles versus `758` miles for multi-origin routes, and `46%` (`0.46`) exceed `1,500` miles versus `22%` (`0.22`) when `origin_ok` is `TRUE`. Busy single-hub West Coast routes like Orange County (`SNA`, `825` flights from Newark at `2,434` miles) and Long Beach (`LGB`, `668` flights from JFK at `2,465` miles) vanish if you discard failed fits.
+
+### Exercise 8
+
+Warnings are just as easy to miss inside `map()` as errors are destructive. Replace the code in that chunk to keep the `30` smaller destinations with `10` to `500` flights (`small_dests <- keep(by_dest, \(df) nrow(df) >= 10 && nrow(df) <= 500)`), fit `fit_glm <- function(df) glm((arr_delay > 15) ~ dep_delay, family = binomial, data = df)` wrapped in `quietly()` and `transpose()`, and return `list(warned_routes = sum(map_int(q_fits$warnings, length) > 0), non_converged = keep(q_fits$warnings, \(w) any(str_detect(w, "converge"))))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-8
+#| echo: false
+learnr2::question(
+  "Warnings are just as easy to miss inside map() as errors are destructive. Replace the code in that chunk to keep the 30 smaller destinations with 10 to 500 flights (small_dests <- keep(by_dest, \\(df) nrow(df) >= 10 && nrow(df) <= 500)), fit fit_glm <- function(df) glm((arr_delay > 15) ~ dep_delay, family = binomial, data = df) wrapped in quietly() and transpose(), and return list(warned_routes = sum(map_int(q_fits$warnings, length) > 0), non_converged = keep(q_fits$warnings, \\(w) any(str_detect(w, \"converge\")))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-8-answer
+#| echo: true
+by_dest <- split(flights, flights$dest)
+small_dests <- keep(by_dest, \(df) nrow(df) >= 10 && nrow(df) <= 500)
+
+fit_glm <- function(df) {
+  glm((arr_delay > 15) ~ dep_delay, family = binomial, data = df)
+}
+
+q_fits <- transpose(map(small_dests, quietly(fit_glm)))
+
+list(
+  warned_routes = sum(map_int(q_fits$warnings, length) > 0),
+  non_converged = keep(q_fits$warnings, \(w) any(str_detect(w, "converge")))
+)
+```
+
+###
+
+`quietly()` captures printed output, messages, and warnings alongside `result` instead of dumping an unlabeled stream of console warnings after `map()` finishes. Out of `30` smaller routes, `9` triggered numerical separation warnings (`fitted probabilities numerically 0 or 1 occurred`), and `quietly()` pinpoints South Bend (`SBN`, `10` flights) as the single route where `glm.fit` failed to converge at all.
+
+### Exercise 9
+
+Check whether dropping `+ origin` changes the delay slope on the `77` multi-origin routes, and rescue the single-origin routes with `possibly()`. Replace the code in that chunk to extract `intercept` and `slope` from `lm(arr_delay ~ dep_delay, data = df)` across all `105` destinations using `possibly(..., otherwise = NA_real_)`, inspect the two destinations where `slope` is still `NA`, and summarize `routes = n()`, `mean_intercept = round(mean(intercept), 2)`, `mean_slope = round(mean(slope), 2)`, and `cor_dist = round(cor(distance, intercept), 2)` across `!is.na(slope)` overall and by `origin_ok`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: capturing-errors-9
+#| echo: false
+learnr2::question(
+  "Check whether dropping + origin changes the delay slope on the 77 multi-origin routes, and rescue the single-origin routes with possibly(). Replace the code in that chunk to extract intercept and slope from lm(arr_delay ~ dep_delay, data = df) across all 105 destinations using possibly(..., otherwise = NA_real_), inspect the two destinations where slope is still NA, and summarize routes = n(), mean_intercept = round(mean(intercept), 2), mean_slope = round(mean(slope), 2), and cor_dist = round(cor(distance, intercept), 2) across !is.na(slope) overall and by origin_ok. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-9-answer
+#| echo: true
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) lm(arr_delay ~ dep_delay + origin, data = df)
+ok <- map_lgl(transpose(map(by_dest, safely(fit_origin)))$error, is.null)
+
+safe_intercept <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["(Intercept)"]]),
+  otherwise = NA_real_
+)
+safe_slope <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["dep_delay"]]),
+  otherwise = NA_real_
+)
+
+dest_fits <- tibble(
+  dest = names(by_dest),
+  flights = map_int(by_dest, nrow),
+  distance = map_dbl(by_dest, \(df) mean(df$distance)),
+  origin_ok = ok,
+  intercept = map_dbl(by_dest, safe_intercept),
+  slope = map_dbl(by_dest, safe_slope)
+)
+
+dest_fits |> filter(is.na(slope))
+
+dest_fits |>
+  filter(!is.na(slope)) |>
+  summarize(
+    routes = n(),
+    mean_intercept = round(mean(intercept), 2),
+    mean_slope = round(mean(slope), 2),
+    cor_dist = round(cor(distance, intercept), 2),
+    .by = origin_ok
+  )
+```
+
+###
+
+Only two airports still lack a slope: `LGA` (`1` diverted Newark flight with `NA` delays, caught by `possibly()`) and `LEX` (`1` flight, which yields an intercept of `-22` but an `NA` slope), rescuing `26` single-origin routes for `103` total routes. While `mean_slope` is `1.01` on multi-origin routes and `0.95` on rescued single-origin routes, the expected arrival delay for an on-time departure (`intercept`) averages `-5.72` minutes versus `-7.26` minutes and correlates negatively with distance (`-0.38` and `-0.41`) because airlines pad schedules more heavily on longer flights.
+
+### Exercise 10
+
+Plot those `103` estimable destination fits (`!is.na(slope)`), showing `intercept` against `distance` colored by `origin_ok`, along with an overall linear trend line (`geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "grey30")`). Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: capturing-errors-10
+#| echo: false
+learnr2::question(
+  "Plot those 103 estimable destination fits (!is.na(slope)), showing intercept against distance colored by origin_ok, along with an overall linear trend line (geom_smooth(method = \"lm\", formula = y ~ x, se = FALSE, color = \"grey30\")). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-10-answer
+#| echo: true
+#| fig-alt: "Scatterplot of regression intercept against route distance for 103 NYC flight destinations, colored by origin_ok (FALSE and TRUE) with a downward-sloping grey linear trend line. Most points sit below 0 between -14 and 0 minutes, and a cluster of FALSE (rescued single-origin) points sits beyond 2,000 miles near -10 to -14 minutes."
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) lm(arr_delay ~ dep_delay + origin, data = df)
+ok <- map_lgl(transpose(map(by_dest, safely(fit_origin)))$error, is.null)
+
+safe_intercept <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["(Intercept)"]]),
+  otherwise = NA_real_
+)
+safe_slope <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["dep_delay"]]),
+  otherwise = NA_real_
+)
+
+tibble(
+  dest = names(by_dest),
+  distance = map_dbl(by_dest, \(df) mean(df$distance)),
+  origin_ok = ok,
+  intercept = map_dbl(by_dest, safe_intercept),
+  slope = map_dbl(by_dest, safe_slope)
+) |>
+  filter(!is.na(slope)) |>
+  ggplot(aes(x = distance, y = intercept)) +
+  geom_point(aes(color = origin_ok)) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "grey30")
+```
+
+###
+
+Plotting succeeded fits alongside rescued failures shows why silent model drops distort conclusions: nearly half of the rescued `FALSE` routes sit past `1,500` miles, anchoring the long-haul cluster between `2,300` and `2,600` miles where on-time departures arrive `8` to `14` minutes early. Across all `103` routes, every `1,000` extra miles of distance shaves another `1.76` minutes off on-time arrival delay.
+
+### Exercise 11
+
+Improve the plot. Add a dashed horizontal reference line at `0` minutes with `geom_hline()`, format the x-axis with `scales::label_comma(suffix = " mi")` and the y-axis with `scales::label_number(suffix = " min")` from **[scales](https://scales.r-lib.org/)**, label the two groups `"Multi-origin (77 routes)"` and `"Single-origin rescued (26 routes)"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: capturing-errors-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dashed horizontal reference line at 0 minutes with geom_hline(), format the x-axis with scales::label_comma(suffix = \" mi\") and the y-axis with scales::label_number(suffix = \" min\") from scales, label the two groups \"Multi-origin (77 routes)\" and \"Single-origin rescued (26 routes)\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: capturing-errors-11-answer
+#| echo: true
+#| fig-alt: "Scatterplot of expected arrival delay for on-time departures (in minutes) against route distance (in miles) across 103 NYC flight destinations, comparing Multi-origin (77 routes) and Single-origin rescued (26 routes), with a dashed zero-minute reference line and a downward-sloping linear trend line. Almost all routes fall below 0 minutes, dropping from around -4 minutes on short flights to -10 to -14 minutes past 2,400 miles, where many rescued single-origin California airports cluster."
+by_dest <- split(flights, flights$dest)
+fit_origin <- function(df) lm(arr_delay ~ dep_delay + origin, data = df)
+ok <- map_lgl(transpose(map(by_dest, safely(fit_origin)))$error, is.null)
+
+safe_intercept <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["(Intercept)"]]),
+  otherwise = NA_real_
+)
+safe_slope <- possibly(
+  \(df) unname(coef(lm(arr_delay ~ dep_delay, data = df))[["dep_delay"]]),
+  otherwise = NA_real_
+)
+
+tibble(
+  dest = names(by_dest),
+  distance = map_dbl(by_dest, \(df) mean(df$distance)),
+  origin_ok = ok,
+  intercept = map_dbl(by_dest, safe_intercept),
+  slope = map_dbl(by_dest, safe_slope)
+) |>
+  filter(!is.na(slope)) |>
+  ggplot(aes(x = distance, y = intercept)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_point(aes(color = origin_ok), alpha = 0.85, size = 2) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey25",
+    linewidth = 0.8
+  ) +
+  scale_x_continuous(labels = scales::label_comma(suffix = " mi")) +
+  scale_y_continuous(labels = scales::label_number(suffix = " min")) +
+  scale_color_discrete(
+    breaks = c(TRUE, FALSE),
+    labels = c("Multi-origin (77 routes)", "Single-origin rescued (26 routes)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "On-Time Arrival Padding by Distance Across NYC Flight Routes",
+    subtitle = "On-time departures arrive 6.1 minutes early on average (-1.8 min per 1,000 miles),\nand safely() plus possibly() rescue 26 single-origin routes led by long-haul hubs",
+    x = "Route distance",
+    y = "Expected arrival delay when departing on time",
+    color = "Origin model status",
+    caption = "Source: nycflights13 package (103 estimable destinations of 105, 2013)"
+  )
+```
+
+###
+
+Only `5` of the `103` destinations sit above the dashed zero-minute line (`CAE`, `JAC`, `EYW`, `XNA`, and `OKC`), showing that schedule padding makes on-time departures arrive early almost everywhere (`-6.11` minutes on average). Using `safely()` to diagnose why `+ origin` failed and `possibly()` to recover the `26` estimable single-origin routes keeps `7,462` flights (`103` of `105` airports) in the analysis.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Rescue per-destination delay models with safely and possibly
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: capturing-errors-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Rescue per-destination delay models with safely and possibly In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c3e4a1 (HEAD -> main, origin/main) Rescue per-destination delay models with safely and possibly
+7d2b8f0 Add package setup chunk
+1a4e9c3 Initial commit
+```
+
+###
+
+Combining functionals with function operators lets you express error recovery declaratively instead of wrapping every model loop in manual bookkeeping. Committing after finishing your destination analysis creates a clean checkpoint before building custom operators and memoised caches.
+
+## Caching and custom operators
+
+`memoise()` from **memoise** caches a function's previous inputs and outputs, while custom function operators let you extract cross-cutting tasks like call counting, progress dots, and rate limiting into reusable building blocks. This topic builds stateful operators and benchmarks recursive Fibonacci with **bench**, revealing both the small-input overhead of caching and an exponential-to-linear speedup.
+
+### Exercise 1
+
+Start a new chunk that defines the chapter's naive recursive Fibonacci function `fib <- function(n) { if (n < 2) return(n) else fib(n - 2) + fib(n - 1) }` and computes `map_dbl(0:10, fib)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines the chapter's naive recursive Fibonacci function fib <- function(n) { if (n < 2) return(n) else fib(n - 2) + fib(n - 1) } and computes map_dbl(0:10, fib). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-1-answer
+#| echo: true
+fib <- function(n) {
+  if (n < 2) return(n)
+  fib(n - 2) + fib(n - 1)
+}
+
+map_dbl(0:10, fib)
+```
+
+###
+
+The Fibonacci series starts with $f(0) = 0$ and $f(1) = 1$, and defines each subsequent number as $f(n) = f(n - 1) + f(n - 2)$, producing `0` through `55` for `0:10`. A naive recursive implementation quickly bogs down because `fib(10)` computes `fib(9)` and `fib(8)`, `fib(9)` recomputes `fib(8)` and `fib(7)`, and every branch duplicates work already finished elsewhere.
+
+### Exercise 2
+
+Write a custom stateful function operator `count_calls(f)` that calls `force(f)`, initializes `calls <- 0L` in its enclosing environment, and returns `function(...)` that increments `calls <<- calls + 1L` before calling `f(...)`. Replace the code in that chunk to wrap recursive `fib()` inside `count_calls()` for each `k` in `seq(6, 24, by = 2)` and return a tibble of `n`, `fib`, `naive_calls = environment(fib_c)$calls`, and `step_ratio = round(naive_calls / lag(naive_calls), 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-2
+#| echo: false
+learnr2::question(
+  "Write a custom stateful function operator count_calls(f) that calls force(f), initializes calls <- 0L in its enclosing environment, and returns function(...) that increments calls <<- calls + 1L before calling f(...). Replace the code in that chunk to wrap recursive fib() inside count_calls() for each k in seq(6, 24, by = 2) and return a tibble of n, fib, naive_calls = environment(fib_c)$calls, and step_ratio = round(naive_calls / lag(naive_calls), 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-2-answer
+#| echo: true
+count_calls <- function(f) {
+  force(f)
+  calls <- 0L
+  function(...) {
+    calls <<- calls + 1L
+    f(...)
+  }
+}
+
+map(seq(6, 24, by = 2), function(k) {
+  fib_c <- count_calls(function(n) {
+    if (n < 2) return(n)
+    fib_c(n - 2) + fib_c(n - 1)
+  })
+  tibble(
+    n = k,
+    fib = fib_c(k),
+    naive_calls = environment(fib_c)$calls
+  )
+}) |>
+  list_rbind() |>
+  mutate(step_ratio = round(naive_calls / lag(naive_calls), 2))
+```
+
+###
+
+Because a function operator is a function factory, `count_calls()` encapsulates its counter `calls` inside `environment(fib_c)` and updates it via `<<-` on every self-call without polluting the global environment. Naive call counts explode from `25` at `n = 6` to `150,049` at `n = 24`, multiplying by `2.62` ($\phi^2$, the square of the golden ratio $\phi \approx 1.618$) every time `n` increases by `2`.
+
+### Exercise 3
+
+Wrap recursive Fibonacci with `memoise()` alongside `count_calls()` to measure how caching changes those call counts across `seq(6, 24, by = 2)`. Replace the code in that chunk so `body_m <- count_calls(...)` tracks uncached body runs and `fib_m <- count_calls(memoise(body_m))` tracks total wrapper lookups, returning `n`, `naive_calls`, `memo_lookups`, `cache_misses`, and `reduction = round(naive_calls / cache_misses, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-3
+#| echo: false
+learnr2::question(
+  "Wrap recursive Fibonacci with memoise() alongside count_calls() to measure how caching changes those call counts across seq(6, 24, by = 2). Replace the code in that chunk so body_m <- count_calls(...) tracks uncached body runs and fib_m <- count_calls(memoise(body_m)) tracks total wrapper lookups, returning n, naive_calls, memo_lookups, cache_misses, and reduction = round(naive_calls / cache_misses, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-3-answer
+#| echo: true
+count_calls <- function(f) {
+  force(f)
+  calls <- 0L
+  function(...) {
+    calls <<- calls + 1L
+    f(...)
+  }
+}
+
+map(seq(6, 24, by = 2), function(k) {
+  fib_n <- count_calls(function(n) {
+    if (n < 2) return(n)
+    fib_n(n - 2) + fib_n(n - 1)
+  })
+  fib_n(k)
+
+  body_m <- count_calls(function(n) {
+    if (n < 2) return(n)
+    fib_m(n - 2) + fib_m(n - 1)
+  })
+  fib_m <- count_calls(memoise(body_m))
+  fib_m(k)
+
+  tibble(
+    n = k,
+    naive_calls = environment(fib_n)$calls,
+    memo_lookups = environment(fib_m)$calls,
+    cache_misses = environment(body_m)$calls
+  )
+}) |>
+  list_rbind() |>
+  mutate(reduction = round(naive_calls / cache_misses, 1))
+```
+
+###
+
+Memoising `fib()` turns naive recursion into *dynamic programming*, where overlapping subproblems are solved once and retrieved from cache thereafter. At `n = 24`, `cache_misses` equals `25` (`n + 1`, one evaluation for each integer `0` through `24`) and `memo_lookups` equals `47` (`2n - 1`), cutting body evaluations `6,002`-fold compared with `150,049` naive calls.
+
+### Exercise 4
+
+Future calls to a memoised function reuse results computed by earlier calls, trading extra memory for speed. Replace the code in that chunk to create a memoised `fib_seq` wrapping `count_calls()`, evaluate `fib_seq(23)` and then `fib_seq(24)` while recording body evaluations after each call, and also measure `fib_seq(50)` along with the byte growth of `fib_seq` (`as.numeric(obj_size(fib_seq))`) before and after `forget(fib_seq)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-4
+#| echo: false
+learnr2::question(
+  "Future calls to a memoised function reuse results computed by earlier calls, trading extra memory for speed. Replace the code in that chunk to create a memoised fib_seq wrapping count_calls(), evaluate fib_seq(23) and then fib_seq(24) while recording body evaluations after each call, and also measure fib_seq(50) along with the byte growth of fib_seq (as.numeric(obj_size(fib_seq))) before and after forget(fib_seq). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-4-answer
+#| echo: true
+count_calls <- function(f) {
+  force(f)
+  calls <- 0L
+  function(...) {
+    calls <<- calls + 1L
+    f(...)
+  }
+}
+
+body_seq <- count_calls(function(n) {
+  if (n < 2) return(n)
+  fib_seq(n - 2) + fib_seq(n - 1)
+})
+fib_seq <- memoise(body_seq)
+bytes_empty <- as.numeric(obj_size(fib_seq))
+
+val_23 <- fib_seq(23)
+calls_after_23 <- environment(body_seq)$calls
+val_24 <- fib_seq(24)
+calls_after_24 <- environment(body_seq)$calls
+val_50 <- fib_seq(50)
+bytes_50 <- as.numeric(obj_size(fib_seq))
+forget(fib_seq)
+
+list(
+  calls_23_then_24 = c(after_23 = calls_after_23, after_24 = calls_after_24),
+  fib_50 = val_50,
+  added_bytes = bytes_50 - bytes_empty,
+  cached_23_after_forget = has_cache(fib_seq)(23)
+)
+```
+
+###
+
+After `fib_seq(23)` computes `0` through `23` (`24` body calls), calling `fib_seq(24)` needs just `1` new body evaluation (`25` total) because both `fib_seq(22)` and `fib_seq(23)` are already cached, and `fib_seq(50)` reaches `12,586,269,025` instead of the `40.7` billion calls naive recursion would require. Storing all `51` cached entries adds `35,352` bytes (about `35.4` KB) to `fib_seq`, illustrating the classic memory-versus-speed trade-off until `forget()` clears the cache (`FALSE`).
+
+### Exercise 5
+
+Think carefully before memoising an *impure* function whose output depends on random state, wall-clock time, or external files rather than solely on its arguments. Replace the code in that chunk to set `set.seed(1)`, define `draw_unif <- function(n) round(runif(n), 3)` and `memo_unif <- memoise(draw_unif)`, and return `list(raw_1 = draw_unif(3), raw_2 = draw_unif(3), memo_1 = memo_unif(3), memo_2 = memo_unif(3), frozen = identical(memo_unif(3), memo_unif(3)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-5
+#| echo: false
+learnr2::question(
+  "Think carefully before memoising an impure function whose output depends on random state, wall-clock time, or external files rather than solely on its arguments. Replace the code in that chunk to set set.seed(1), define draw_unif <- function(n) round(runif(n), 3) and memo_unif <- memoise(draw_unif), and return list(raw_1 = draw_unif(3), raw_2 = draw_unif(3), memo_1 = memo_unif(3), memo_2 = memo_unif(3), frozen = identical(memo_unif(3), memo_unif(3))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-5-answer
+#| echo: true
+set.seed(1)
+draw_unif <- function(n) round(runif(n), 3)
+memo_unif <- memoise(draw_unif)
+
+list(
+  raw_1 = draw_unif(3),
+  raw_2 = draw_unif(3),
+  memo_1 = memo_unif(3),
+  memo_2 = memo_unif(3),
+  frozen = identical(memo_unif(3), memo_unif(3))
+)
+```
+
+###
+
+If a function is not *pure*, memoising it produces silent bugs: `draw_unif(3)` draws fresh uniforms (`0.266, 0.372, 0.573` then `0.908, 0.202, 0.898`), whereas `memo_unif(3)` freezes on `0.945, 0.661, 0.629` (`frozen = TRUE`) for every later call with `n = 3`. For the same reason, memoising `download.file()` or `available.packages()` in a long-running R session masks remote updates and side effects on disk.
+
+### Exercise 6
+
+Section 11.3 factors interleaved loop tasks, pausing between requests and printing progress dots, into two composable function operators: `delay_by(f, amount)` and `dot_every(f, n)`. Start a new chunk that defines both operators (forcing every argument with `force()`), and runs `walk(1:12, invisible |> dot_every(4) |> delay_by(0.01))` inside `system.time(...)` to verify that three dots print and at least `0.10` seconds elapse (`elapsed >= 0.10`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-6
+#| echo: false
+learnr2::question(
+  "Section 11.3 factors interleaved loop tasks, pausing between requests and printing progress dots, into two composable function operators: delay_by(f, amount) and dot_every(f, n). Start a new chunk that defines both operators (forcing every argument with force()), and runs walk(1:12, invisible |> dot_every(4) |> delay_by(0.01)) inside system.time(...) to verify that three dots print and at least 0.10 seconds elapse (elapsed >= 0.10). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-6-answer
+#| echo: true
+delay_by <- function(f, amount) {
+  force(f)
+  force(amount)
+  function(...) {
+    Sys.sleep(amount)
+    f(...)
+  }
+}
+
+dot_every <- function(f, n) {
+  force(f)
+  force(n)
+  i <- 0L
+  function(...) {
+    i <<- i + 1L
+    if (i %% n == 0L) cat(".")
+    f(...)
+  }
+}
+
+elapsed <- system.time(
+  walk(1:12, invisible |> dot_every(4) |> delay_by(0.01))
+)[["elapsed"]]
+cat("\n")
+elapsed >= 0.10
+```
+
+###
+
+Choosing clear operator names lets the pipe read almost like an English sentence: take `invisible()`, add a dot every `4` iterations (`...`), and delay each call by `0.01` seconds (`elapsed >= 0.10` returns `TRUE`). Notice that order matters subtly when composing operators: `f |> dot_every(4) |> delay_by(0.01)` sleeps *before* printing each dot, whereas `f |> delay_by(0.01) |> dot_every(4)` prints the dot first and then sleeps.
+
+### Exercise 7
+
+Modify `delay_by()` into a stateful rate-limiter `throttle_by(f, amount)` (Chapter 11's final exercise) that records `last_time <- NULL` in its closure environment and sleeps only the remaining time needed so at least `amount` seconds separate consecutive calls. Replace the code in that chunk to wrap `sq <- throttle_by(function(x) x^2, 0.05)`, time two immediate calls (`t_back_to_back`), sleep `0.06` seconds, time one more call (`t_after_pause`), and return `list(waited_back_to_back = t_back_to_back >= 0.04, skipped_after_pause = t_after_pause < 0.02)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-7
+#| echo: false
+learnr2::question(
+  "Modify delay_by() into a stateful rate-limiter throttle_by(f, amount) (Chapter 11's final exercise) that records last_time <- NULL in its closure environment and sleeps only the remaining time needed so at least amount seconds separate consecutive calls. Replace the code in that chunk to wrap sq <- throttle_by(function(x) x^2, 0.05), time two immediate calls (t_back_to_back), sleep 0.06 seconds, time one more call (t_after_pause), and return list(waited_back_to_back = t_back_to_back >= 0.04, skipped_after_pause = t_after_pause < 0.02). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-7-answer
+#| echo: true
+throttle_by <- function(f, amount) {
+  force(f)
+  force(amount)
+  last_time <- NULL
+  function(...) {
+    if (!is.null(last_time)) {
+      wait <- amount - as.numeric(Sys.time() - last_time, units = "secs")
+      if (wait > 0) Sys.sleep(wait)
+    }
+    res <- f(...)
+    last_time <<- Sys.time()
+    res
+  }
+}
+
+sq <- throttle_by(function(x) x^2, 0.05)
+t_back_to_back <- system.time({
+  sq(2)
+  sq(3)
+})[["elapsed"]]
+Sys.sleep(0.06)
+t_after_pause <- system.time(sq(4))[["elapsed"]]
+
+list(
+  waited_back_to_back = t_back_to_back >= 0.04,
+  skipped_after_pause = t_after_pause < 0.02
+)
+```
+
+###
+
+Fixed delays penalize slow computations by sleeping `amount` seconds even when the previous request already took longer than `amount`. Storing `last_time` in `throttle_by()`'s closure environment enforces the `0.05`-second gap on back-to-back calls (`TRUE`) while returning right away once `0.06` seconds have already passed (`TRUE`).
+
+### Exercise 8
+
+Now measure real wall-clock scaling with `bench::mark()` across `n = seq(6, 24, by = 2)` for three Fibonacci strategies: `Naive`, `Memoised (cold)` (a helper that calls `forget(fib_memo)` and then `fib_memo(k)`), and `Memoised (warm)` (`fib_memo(k)` when `k` is already cached). Replace the code in that chunk to run `bench::mark(..., min_iterations = 3, max_iterations = 20, filter_gc = FALSE, check = TRUE)` at each `k`, reshape `median_ms = round(as.numeric(median) * 1000, 3)` wider with `pivot_wider()` from **[tidyr](https://tidyr.tidyverse.org/)**, and print all `10` rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-8
+#| echo: false
+learnr2::question(
+  "Now measure real wall-clock scaling with bench::mark() across n = seq(6, 24, by = 2) for three Fibonacci strategies: Naive, Memoised (cold) (a helper that calls forget(fib_memo) and then fib_memo(k)), and Memoised (warm) (fib_memo(k) when k is already cached). Replace the code in that chunk to run bench::mark(..., min_iterations = 3, max_iterations = 20, filter_gc = FALSE, check = TRUE) at each k, reshape median_ms = round(as.numeric(median) * 1000, 3) wider with pivot_wider() from tidyr, and print all 10 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-8-answer
+#| echo: true
+fib_naive <- function(n) {
+  if (n < 2) return(n)
+  fib_naive(n - 2) + fib_naive(n - 1)
+}
+
+fib_memo <- memoise(function(n) {
+  if (n < 2) return(n)
+  fib_memo(n - 2) + fib_memo(n - 1)
+})
+
+run_cold <- function(k) {
+  forget(fib_memo)
+  fib_memo(k)
+}
+
+map(seq(6, 24, by = 2), function(k) {
+  bm <- bench::mark(
+    Naive = fib_naive(k),
+    `Memoised (cold)` = run_cold(k),
+    `Memoised (warm)` = fib_memo(k),
+    min_iterations = 3,
+    max_iterations = 20,
+    filter_gc = FALSE,
+    check = TRUE
+  )
+  tibble(
+    n = k,
+    method = as.character(bm$expression),
+    median_ms = round(as.numeric(bm$median) * 1000, 3)
+  )
+}) |>
+  list_rbind() |>
+  pivot_wider(names_from = method, values_from = median_ms)
+```
+
+###
+
+Exact millisecond timings vary slightly from run to run, yet the crossover pattern is unmistakable: for small inputs (`n = 6` through `16`), `Naive` finishes under roughly `1` millisecond while `Memoised (cold)` pays `1` to `3` milliseconds of argument-hashing and cache-setup overhead. Around `n = 18` to `20` the two curves cross, and by `n = 24` `Naive` balloons by roughly an order of magnitude past `Memoised (cold)` and hundreds of times past `Memoised (warm)`.
+
+### Exercise 9
+
+Quantify that crossover directly from your benchmark table by comparing `n = 6` and `n = 24`. Replace the code in that chunk to filter the benchmark summary to `n %in% c(6, 24)` and compute `cold_faster = `Memoised (cold)` < Naive`, `cold_speedup = round(Naive / `Memoised (cold)`, 1)`, and `warm_speedup = round(Naive / `Memoised (warm)`, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: caching-and-custom-operators-9
+#| echo: false
+learnr2::question(
+  "Quantify that crossover directly from your benchmark table by comparing n = 6 and n = 24. Replace the code in that chunk to filter the benchmark summary to n %in% c(6, 24) and compute cold_faster = `Memoised (cold)` < Naive, cold_speedup = round(Naive / `Memoised (cold)`, 1), and warm_speedup = round(Naive / `Memoised (warm)`, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-9-answer
+#| echo: true
+fib_naive <- function(n) {
+  if (n < 2) return(n)
+  fib_naive(n - 2) + fib_naive(n - 1)
+}
+
+fib_memo <- memoise(function(n) {
+  if (n < 2) return(n)
+  fib_memo(n - 2) + fib_memo(n - 1)
+})
+
+run_cold <- function(k) {
+  forget(fib_memo)
+  fib_memo(k)
+}
+
+map(c(6, 24), function(k) {
+  bm <- bench::mark(
+    Naive = fib_naive(k),
+    `Memoised (cold)` = run_cold(k),
+    `Memoised (warm)` = fib_memo(k),
+    min_iterations = 5,
+    max_iterations = 30,
+    filter_gc = FALSE,
+    check = TRUE
+  )
+  tibble(
+    n = k,
+    method = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  pivot_wider(names_from = method, values_from = median_ms) |>
+  mutate(
+    cold_faster = `Memoised (cold)` < Naive,
+    cold_speedup = round(Naive / `Memoised (cold)`, 1),
+    warm_speedup = round(Naive / `Memoised (warm)`, 1)
+  )
+```
+
+###
+
+At `n = 6`, `cold_faster` is `FALSE` (`cold_speedup` rounds to `0.0`) because hashing `11` tiny calls costs far more than `25` bare arithmetic calls. By `n = 24`, `cold_faster` flips to `TRUE`, with cold memoisation running roughly an order of magnitude faster than naive recursion and warm cache lookups running several hundred times faster.
+
+### Exercise 10
+
+Plot `median_ms` against `n` across `seq(6, 24, by = 2)` for all three strategies (`Naive`, `Memoised (cold)`, and `Memoised (warm)`) as colored lines with `scale_y_log10()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: caching-and-custom-operators-10
+#| echo: false
+learnr2::question(
+  "Plot median_ms against n across seq(6, 24, by = 2) for all three strategies (Naive, Memoised (cold), and Memoised (warm)) as colored lines with scale_y_log10(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-10-answer
+#| echo: true
+#| fig-alt: "Log-scale line chart of median runtime in milliseconds against Fibonacci input n from 6 to 24 for three methods: Naive, Memoised (cold), and Memoised (warm). Naive rises in a steep straight diagonal from below 0.01 ms at n = 6 to roughly 45 ms at n = 24, crossing above the gently rising Memoised (cold) line (1 to 5 ms) near n = 18, while Memoised (warm) stays nearly flat around 0.1 ms."
+fib_naive <- function(n) {
+  if (n < 2) return(n)
+  fib_naive(n - 2) + fib_naive(n - 1)
+}
+
+fib_memo <- memoise(function(n) {
+  if (n < 2) return(n)
+  fib_memo(n - 2) + fib_memo(n - 1)
+})
+
+run_cold <- function(k) {
+  forget(fib_memo)
+  fib_memo(k)
+}
+
+map(seq(6, 24, by = 2), function(k) {
+  bm <- bench::mark(
+    Naive = fib_naive(k),
+    `Memoised (cold)` = run_cold(k),
+    `Memoised (warm)` = fib_memo(k),
+    min_iterations = 3,
+    max_iterations = 20,
+    filter_gc = FALSE,
+    check = TRUE
+  )
+  tibble(
+    n = k,
+    method = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = n, y = median_ms, color = method)) +
+  geom_line() +
+  scale_y_log10()
+```
+
+###
+
+On a logarithmic y-axis, the three algorithmic complexity classes separate into distinct shapes: exponential $O(\phi^n)$ recursion rises as a steep straight line, linear $O(n)$ cold memoisation curves gently upward from `1` to `5` milliseconds, and $O(1)$ warm cache retrieval stays flat near `0.1` milliseconds.
+
+### Exercise 11
+
+Improve the plot. Add points at every benchmarked `n` with `geom_point()`, mark all even `x` breaks `seq(6, 24, by = 2)`, format the log10 y-axis in milliseconds with `scales::label_number(suffix = " ms")`, order the legend `Naive`, `Memoised (cold)`, `Memoised (warm)`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: caching-and-custom-operators-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points at every benchmarked n with geom_point(), mark all even x breaks seq(6, 24, by = 2), format the log10 y-axis in milliseconds with scales::label_number(suffix = \" ms\"), order the legend Naive, Memoised (cold), Memoised (warm), and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: caching-and-custom-operators-11-answer
+#| echo: true
+#| fig-alt: "Polished log-scale line and point chart of median execution time (in milliseconds) against Fibonacci index n from 6 to 24, comparing Naive, Memoised (cold), and Memoised (warm). Below n = 18, Naive is faster than Memoised (cold) because cache hashing costs 1 to 3 ms, but above n = 18 Naive climbs exponentially past 40 ms at n = 24 while Memoised (cold) stays near 5 ms and Memoised (warm) remains flat near 0.1 ms."
+fib_naive <- function(n) {
+  if (n < 2) return(n)
+  fib_naive(n - 2) + fib_naive(n - 1)
+}
+
+fib_memo <- memoise(function(n) {
+  if (n < 2) return(n)
+  fib_memo(n - 2) + fib_memo(n - 1)
+})
+
+run_cold <- function(k) {
+  forget(fib_memo)
+  fib_memo(k)
+}
+
+map(seq(6, 24, by = 2), function(k) {
+  bm <- bench::mark(
+    Naive = fib_naive(k),
+    `Memoised (cold)` = run_cold(k),
+    `Memoised (warm)` = fib_memo(k),
+    min_iterations = 3,
+    max_iterations = 20,
+    filter_gc = FALSE,
+    check = TRUE
+  )
+  tibble(
+    n = k,
+    method = as.character(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = n, y = median_ms, color = method)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2) +
+  scale_x_continuous(breaks = seq(6, 24, by = 2)) +
+  scale_y_log10(labels = scales::label_number(suffix = " ms")) +
+  scale_color_discrete(
+    breaks = c("Naive", "Memoised (cold)", "Memoised (warm)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Recursive Fibonacci Runtime by Caching Strategy",
+    subtitle = "Hashing overhead makes cold memoisation slower below n = 18, before exponential\ncall growth (2.62x every +2 steps) pushes naive recursion past 40 ms at n = 24",
+    x = "Fibonacci index (n)",
+    y = "Median runtime (log10 scale)",
+    color = "Strategy",
+    caption = "Source: Empirical timings measured in R with bench::mark() and memoise::memoise()"
+  )
+```
+
+###
+
+Seeing all three curves together explains when `memoise()` pays off: wrapping ultra-fast functions on unique inputs loses to hashing overhead, whereas expensive or overlapping subproblems cross into huge speedups once duplicated calls outgrow the `1`-millisecond cache cost.
+
+## Summary
+
+This tutorial covered [Chapter 11: Function operators](https://adv-r.hadley.nz/function-operators.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how function operators wrap existing functions to capture errors and warnings with `safely()`, `possibly()`, and `quietly()`, cache overlapping subproblems with `memoise()`, and factor out cross-cutting concerns like call counting, progress reporting, and rate limiting.
+
+For every error-handling and composition adverb in **purrr**, read the reference documentation on [wrapping functions with purrr adverbs](https://purrr.tidyverse.org/reference/safely.html). To persist cached computations across R sessions on disk or cloud storage, read the **memoise** reference on [caching backends and cache invalidation](https://memoise.r-lib.org/reference/memoise.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/function-operators/blob/main/analysis.qmd
+```
+
+###
+
+Chapters 9, 10, and 11 complete *Advanced R*'s functional programming arc: functionals take a function and return a vector, function factories take a vector or setting and return a function, and function operators take a function and return a function.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/function-operators/
+```
+
+###
+
+Whenever you write your own function operator, remember the two habits from this chapter: call `force()` on every argument of the outer operator so lazy evaluation cannot surprise you, and keep any mutable state like `calls` or `last_time` inside the operator's enclosing environment.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "function-operators")
+```

@@ -1,0 +1,1213 @@
+---
+title: "Subsetting"
+subtitle: "How R's subsetting operators and subassignment map shared characters across seven Star Wars films, and how lookup tables, integer matching, resampling, and set algebra explain why 12 of 16 NYC airlines arrive early on the median flight yet late on the mean."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 4
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 4: Subsetting](https://adv-r.hadley.nz/subsetting.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn the six ways to subset vectors, how `[`, `[[`, and `$` differ across lists, matrices, data frames, and tibbles, how subassignment modifies objects in place, and how subsetting powers lookup tables, matching, bootstrap resampling, and set operations.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `subsetting`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Subsetting"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named subsetting. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Subsetting\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+R's subsetting operators are fast and powerful, and mastering them allows you to succinctly perform complex operations in a way that few other languages can match. While `str()` shows you all the pieces of any object, subsetting allows you to pull out the exact pieces that you are interested in.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+```
+
+###
+
+Subsetting in R is easy to learn but hard to master because three operators (`[`, `[[`, and `$`) interact differently with atomic vectors, lists, factors, matrices, and data frames. Loading **tidyverse**, **nycflights13**, and **lobstr** gives us `starwars` from **[dplyr](https://dplyr.tidyverse.org/)** (with three nested list-columns), 336,776 NYC flights, and `obj_size()` for inspecting memory footprints.
+
+## Subsetting operators and subassignment
+
+Sections 4.2 through 4.4 of *Advanced R* cover `[`, `[[`, `$`, dimensionality preservation with `drop = FALSE`, and subassignment (`x[i] <- value`). This topic tests every rule on `starwars` from **dplyr** and builds an 87-by-7 character-by-film matrix to measure how sharply Star Wars casts split across trilogies.
+
+### Exercise 1
+
+Start a new chunk that extracts the first four heights from `starwars` as a named vector `x <- setNames(starwars$height[1:4], starwars$name[1:4])`, and then prints `x[c(3, 1)]`, `x[c(3, 3)]`, `x[c(2.1, 2.9)]`, `x[-c(3, 1)]`, and `x[0]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that extracts the first four heights from starwars as a named vector x <- setNames(starwars$height[1:4], starwars$name[1:4]), and then prints x[c(3, 1)], x[c(3, 3)], x[c(2.1, 2.9)], x[-c(3, 1)], and x[0]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-1-answer
+#| echo: true
+x <- setNames(starwars$height[1:4], starwars$name[1:4])
+x[c(3, 1)]
+x[c(3, 3)]
+x[c(2.1, 2.9)]
+x[-c(3, 1)]
+x[0]
+```
+
+###
+
+Positive integers return elements at the specified positions, duplicate indices duplicate values (`96` twice for `R2-D2`), real numbers are silently truncated toward zero (`2.1` and `2.9` both select position `2`, `C-3PO` at `167` cm), and negative integers exclude positions while `x[0]` returns a zero-length `named integer(0)`. You cannot mix positive and negative integers in a single subset like `x[c(-1, 2)]`.
+
+### Exercise 2
+
+Replace the code in that chunk to test logical, character, and factor subsetting on `x <- setNames(starwars$height[1:4], starwars$name[1:4])`: print `x[x > 170]`, `x[c(TRUE, FALSE)]`, `x[NA]`, `x[NA_real_]`, `x[c("Darth Vader", "R2-D2")]`, and `x[factor("Darth Vader")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test logical, character, and factor subsetting on x <- setNames(starwars$height[1:4], starwars$name[1:4]): print x[x > 170], x[c(TRUE, FALSE)], x[NA], x[NA_real_], x[c(\"Darth Vader\", \"R2-D2\")], and x[factor(\"Darth Vader\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-2-answer
+#| echo: true
+x <- setNames(starwars$height[1:4], starwars$name[1:4])
+x[x > 170]
+x[c(TRUE, FALSE)]
+x[NA]
+x[NA_real_]
+x[c("Darth Vader", "R2-D2")]
+x[factor("Darth Vader")]
+```
+
+###
+
+Logical `NA` has type `logical`, so `x[NA]` recycles across all four positions to yield four `NA`s whereas numeric `x[NA_real_]` returns one `NA`. Factors are not treated specially when subsetting and use their underlying integer codes instead of character levels, so `factor("Darth Vader")` has integer level `1` and silently returns `Luke Skywalker` (`172` cm) instead of `Darth Vader` (`202` cm)!
+
+### Exercise 3
+
+Subsetting a list with `[` always returns a smaller list, whereas `[[` extracts the single element inside a list cell. Replace the code in that chunk to inspect `starwars$films` on Luke Skywalker (row 1): print `typeof(starwars$films[1])`, `length(starwars$films[1])`, `typeof(starwars$films[[1]])`, `length(starwars$films[[1]])`, `starwars$films[[1]]`, and `starwars$films[[c(1, 1)]]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-3
+#| echo: false
+learnr2::question(
+  "Subsetting a list with [ always returns a smaller list, whereas [[ extracts the single element inside a list cell. Replace the code in that chunk to inspect starwars$films on Luke Skywalker (row 1): print typeof(starwars$films[1]), length(starwars$films[1]), typeof(starwars$films[[1]]), length(starwars$films[[1]]), starwars$films[[1]], and starwars$films[[c(1, 1)]]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-3-answer
+#| echo: true
+typeof(starwars$films[1])
+length(starwars$films[1])
+typeof(starwars$films[[1]])
+length(starwars$films[[1]])
+starwars$films[[1]]
+starwars$films[[c(1, 1)]]
+```
+
+###
+
+If a list is a train carrying objects, `starwars$films[1]` is a one-car `list` train (`length` `1`), while `starwars$films[[1]]` unloads the five-element `character` vector of Luke Skywalker's films inside car 1. Passing a vector to `[[` subsets recursively, so `starwars$films[[c(1, 1)]]` equals `starwars$films[[1]][[1]]` (`"A New Hope"`), though `pluck()` from **[purrr](https://purrr.tidyverse.org/)** is clearer.
+
+### Exercise 4
+
+The `$` operator is roughly shorthand for `x[["y", exact = FALSE]]`, meaning base data frames silently perform left-to-right partial name matching while **[tibble](https://tibble.tidyverse.org/)** objects never do. Replace the code in that chunk to convert `sw_df <- as.data.frame(starwars)`, set `col <- "height"`, and print a list showing `sw_df$col`, `length(sw_df[[col]])`, `suppressWarnings(starwars$film)`, `length(sw_df$film)`, and the warning message caught when evaluating `sw_df$film` with `options(warnPartialMatchDollar = TRUE)` (resetting the option right afterward). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-4
+#| echo: false
+learnr2::question(
+  "The $ operator is roughly shorthand for x[[\"y\", exact = FALSE]], meaning base data frames silently perform left-to-right partial name matching while tibble objects never do. Replace the code in that chunk to convert sw_df <- as.data.frame(starwars), set col <- \"height\", and print a list showing sw_df$col, length(sw_df[[col]]), suppressWarnings(starwars$film), length(sw_df$film), and the warning message caught when evaluating sw_df$film with options(warnPartialMatchDollar = TRUE) (resetting the option right afterward). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-4-answer
+#| echo: true
+sw_df <- as.data.frame(starwars)
+col <- "height"
+old_opt <- options(warnPartialMatchDollar = TRUE)
+warn_msg <- tryCatch(sw_df$film, warning = conditionMessage)
+options(old_opt)
+
+list(
+  dollar_var = sw_df$col,
+  brackets_var_len = length(sw_df[[col]]),
+  tibble_partial = suppressWarnings(starwars$film),
+  df_partial_len = length(sw_df$film),
+  warn_message = warn_msg
+)
+```
+
+###
+
+One common mistake with `$` is using it when a column name is stored in a variable: `sw_df$col` looks up a literal `"col"` column (`NULL`) instead of evaluating `col` the way `sw_df[[col]]` does (`87` heights). Even worse, `sw_df$film` silently matches `films` across all `87` rows on a base `data.frame`, whereas `starwars$film` returns `NULL` on a **tibble** and `warnPartialMatchDollar = TRUE` catches `"partial match of 'film' to 'films'"`.
+
+### Exercise 5
+
+When a nested element is missing or out of bounds, `[[` behaves inconsistently across types, whereas `pluck()` from **purrr** consistently returns `NULL` or a `.default` value. C-3PO (row 2 of `starwars`) piloted zero starships (`character(0)`). Replace the code in that chunk to catch `starwars$starships[[2]][[1]]` with `tryCatch(..., error = conditionMessage)` and then extract the first starship (with `.default = "None"`) for the first six characters using `map_chr(1:6, \(i) pluck(starwars, "starships", i, 1, .default = "None"))` named by `starwars$name[1:6]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-5
+#| echo: false
+learnr2::question(
+  "When a nested element is missing or out of bounds, [[ behaves inconsistently across types, whereas pluck() from purrr consistently returns NULL or a .default value. C-3PO (row 2 of starwars) piloted zero starships (character(0)). Replace the code in that chunk to catch starwars$starships[[2]][[1]] with tryCatch(..., error = conditionMessage) and then extract the first starship (with .default = \"None\") for the first six characters using map_chr(1:6, \\(i) pluck(starwars, \"starships\", i, 1, .default = \"None\")) named by starwars$name[1:6]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-5-answer
+#| echo: true
+tryCatch(starwars$starships[[2]][[1]], error = conditionMessage)
+
+setNames(
+  map_chr(1:6, \(i) pluck(starwars, "starships", i, 1, .default = "None")),
+  starwars$name[1:6]
+)
+```
+
+###
+
+Indexing `character(0)[[1]]` on C-3PO throws `"subscript out of bounds"`, which would halt a loop across all 87 characters. Because `pluck()` mixes character and integer indices cleanly and substitutes `"None"` whenever a slot is empty, it returns `"X-wing"` for Luke Skywalker, `"TIE Advanced x1"` for Darth Vader, and `"None"` for the four characters without starships.
+
+### Exercise 6
+
+Data frames have the characteristics of both lists and matrices: subsetting with a single index (`df["x"]`) selects columns like a list, whereas subsetting with two indices (`df[, "x"]`) simplifies a single column to a vector unless `drop = FALSE` is set. Replace the code in that chunk to convert `sw_df <- as.data.frame(starwars)` and inspect `str()` on `sw_df["height"]`, `sw_df[, "height"]`, `sw_df[, "height", drop = FALSE]`, and `starwars[, "height"]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-6
+#| echo: false
+learnr2::question(
+  "Data frames have the characteristics of both lists and matrices: subsetting with a single index (df[\"x\"]) selects columns like a list, whereas subsetting with two indices (df[, \"x\"]) simplifies a single column to a vector unless drop = FALSE is set. Replace the code in that chunk to convert sw_df <- as.data.frame(starwars) and inspect str() on sw_df[\"height\"], sw_df[, \"height\"], sw_df[, \"height\", drop = FALSE], and starwars[, \"height\"]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-6-answer
+#| echo: true
+sw_df <- as.data.frame(starwars)
+str(sw_df["height"])
+str(sw_df[, "height"])
+str(sw_df[, "height", drop = FALSE])
+str(starwars[, "height"])
+```
+
+###
+
+The default `drop = TRUE` behavior is a common source of bugs in functions because code tested on multiple columns silently collapses to a bare `int [1:87]` vector when given a single column (`sw_df[, "height"]`). Adding `drop = FALSE` preserves the `87`-row `data.frame`, which is why **tibble** defaults to `drop = FALSE` so `starwars[, "height"]` always returns a tibble.
+
+### Exercise 7
+
+All subsetting operators can be combined with assignment (`x[i] <- value`), called *subassignment*, and blank subassignment (`df[] <- ...`) preserves the original object's class and structure. Replace the code in that chunk to test two subassignments on copies of `starwars` data: first compare `sum(is.na(starwars$mass))` and `round(mean(starwars$mass, na.rm = TRUE), 1)` against zero-filling `m <- starwars$mass; m[is.na(m)] <- 0; round(mean(m), 1)`, and then compare `is.data.frame()` after `d1[] <- lapply(d1, \(v) v / 100)` versus `d2 <- lapply(d1, \(v) v / 100)` on `d1 <- as.data.frame(starwars[1:3, c("height", "mass")])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-7
+#| echo: false
+learnr2::question(
+  "All subsetting operators can be combined with assignment (x[i] <- value), called subassignment, and blank subassignment (df[] <- ...) preserves the original object's class and structure. Replace the code in that chunk to test two subassignments on copies of starwars data: first compare sum(is.na(starwars$mass)) and round(mean(starwars$mass, na.rm = TRUE), 1) against zero-filling m <- starwars$mass; m[is.na(m)] <- 0; round(mean(m), 1), and then compare is.data.frame() after d1[] <- lapply(d1, \\(v) v / 100) versus d2 <- lapply(d1, \\(v) v / 100) on d1 <- as.data.frame(starwars[1:3, c(\"height\", \"mass\")]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-7-answer
+#| echo: true
+m <- starwars$mass
+m[is.na(m)] <- 0
+
+d1 <- as.data.frame(starwars[1:3, c("height", "mass")])
+d2 <- lapply(d1, \(v) v / 100)
+d1[] <- lapply(d1, \(v) v / 100)
+
+list(
+  mass_na_count = sum(is.na(starwars$mass)),
+  mean_observed = round(mean(starwars$mass, na.rm = TRUE), 1),
+  mean_zero_filled = round(mean(m), 1),
+  d1_is_df = is.data.frame(d1),
+  d2_is_df = is.data.frame(d2)
+)
+```
+
+###
+
+Subsetting with nothing (`d1[] <- ...`) keeps `d1` a data frame (`TRUE`) because you are changing its contents rather than rebinding `d2` to the bare list returned by `lapply()` (`FALSE`). Meanwhile, mechanically running `m[is.na(m)] <- 0` turns `28` unknown character masses into `0` kg and drags mean mass down from `97.3` kg to `66.0` kg, showing that `NA` replacement only makes sense when missing entries truly represent zero.
+
+### Exercise 8
+
+Now build an 87-by-7 integer (`0`/`1`) matrix `appear` recording which of the `87` characters appear in each of the seven Star Wars films in episode order (`"Ep I"` = `"The Phantom Menace"` through `"Ep VII"` = `"The Force Awakens"`), with `rownames(appear) <- starwars$name`. Print `colSums(appear)` (named characters per film), the characters appearing in at least 6 films (`rowSums(appear)[rowSums(appear) >= 6]`), and compare `dim(appear["R2-D2", ])` against `dim(appear["R2-D2", , drop = FALSE])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-8
+#| echo: false
+learnr2::question(
+  "Now build an 87-by-7 integer (0/1) matrix appear recording which of the 87 characters appear in each of the seven Star Wars films in episode order (\"Ep I\" = \"The Phantom Menace\" through \"Ep VII\" = \"The Force Awakens\"), with rownames(appear) <- starwars$name. Print colSums(appear) (named characters per film), the characters appearing in at least 6 films (rowSums(appear)[rowSums(appear) >= 6]), and compare dim(appear[\"R2-D2\", ]) against dim(appear[\"R2-D2\", , drop = FALSE]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-8-answer
+#| echo: true
+ep_films <- c(
+  "Ep I"   = "The Phantom Menace",
+  "Ep II"  = "Attack of the Clones",
+  "Ep III" = "Revenge of the Sith",
+  "Ep IV"  = "A New Hope",
+  "Ep V"   = "The Empire Strikes Back",
+  "Ep VI"  = "Return of the Jedi",
+  "Ep VII" = "The Force Awakens"
+)
+appear <- sapply(ep_films, \(f) as.integer(map_lgl(starwars$films, \(x) f %in% x)))
+rownames(appear) <- starwars$name
+
+colSums(appear)
+rowSums(appear)[rowSums(appear) >= 6]
+dim(appear["R2-D2", ])
+dim(appear["R2-D2", , drop = FALSE])
+```
+
+###
+
+For matrices and arrays, any dimension of length 1 is dropped by default (`dim(appear["R2-D2", ])` is `NULL`), whereas `drop = FALSE` preserves the `1` by `7` row matrix. The Prequel trilogy (`Ep I` to `Ep III`) casts `34` to `40` named database characters per film versus `16` to `20` in the Original trilogy and `11` in `Ep VII`, and only `R2-D2` appears in all `7` films (`C-3PO` and `Obi-Wan Kenobi` appear in `6`).
+
+### Exercise 9
+
+You can subset higher-dimensional structures in three ways: with one index per dimension, with a single vector (including a logical matrix from `upper.tri()`), or with a two-column coordinate matrix where each row specifies one cell. Replace the code in that chunk to compute the 7-by-7 shared-character matrix `co_mat <- t(appear) %*% appear`, print `co_mat`, inspect `range(co_mat[upper.tri(co_mat)])`, and subset three specific film pairs (`Ep II` & `Ep III`, `Ep V` & `Ep VI`, and `Ep I` & `Ep VII`) with a 3-by-2 character matrix `pairs`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-9
+#| echo: false
+learnr2::question(
+  "You can subset higher-dimensional structures in three ways: with one index per dimension, with a single vector (including a logical matrix from upper.tri()), or with a two-column coordinate matrix where each row specifies one cell. Replace the code in that chunk to compute the 7-by-7 shared-character matrix co_mat <- t(appear) %*% appear, print co_mat, inspect range(co_mat[upper.tri(co_mat)]), and subset three specific film pairs (Ep II & Ep III, Ep V & Ep VI, and Ep I & Ep VII) with a 3-by-2 character matrix pairs. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-9-answer
+#| echo: true
+ep_films <- c(
+  "Ep I"   = "The Phantom Menace",
+  "Ep II"  = "Attack of the Clones",
+  "Ep III" = "Revenge of the Sith",
+  "Ep IV"  = "A New Hope",
+  "Ep V"   = "The Empire Strikes Back",
+  "Ep VI"  = "Return of the Jedi",
+  "Ep VII" = "The Force Awakens"
+)
+appear <- sapply(ep_films, \(f) as.integer(map_lgl(starwars$films, \(x) f %in% x)))
+rownames(appear) <- starwars$name
+co_mat <- t(appear) %*% appear
+co_mat
+
+range(co_mat[upper.tri(co_mat)])
+
+pairs <- matrix(
+  c("Ep II", "Ep III",
+    "Ep V",  "Ep VI",
+    "Ep I",  "Ep VII"),
+  ncol = 2,
+  byrow = TRUE
+)
+co_mat[pairs]
+```
+
+###
+
+No extra subsetting rule is needed for `co_mat[upper.tri(co_mat)]`: matrices are just vectors stored in column-major order, so subsetting with the 7-by-7 logical matrix from `upper.tri()` extracts all `21` distinct off-diagonal film pairs, spanning `1` to `22` shared characters. Two-column matrix indexing `co_mat[pairs]` pulls out `22` shared characters for `Ep II` and `Ep III`, `13` for `Ep V` and `Ep VI`, and just `1` (`R2-D2`) linking `Ep I` and `Ep VII`.
+
+### Exercise 10
+
+Because `co_mat` is symmetric and its diagonal holds single-film cast sizes, subassigning `NA` onto `lower.tri(upper_co, diag = TRUE)` isolates each of the `21` unique film pairs once. Replace the code in that chunk to set `upper_co <- co_mat` and `upper_co[lower.tri(upper_co, diag = TRUE)] <- NA`, reshape the non-missing cells into a tibble with `pivot_longer(..., values_drop_na = TRUE)` from **[tidyr](https://tidyr.tidyverse.org/)**, classify each pair as `"Within trilogy"` (both in `Ep I`–`Ep III` or both in `Ep IV`–`Ep VI`) versus `"Across trilogies"`, and summarize `pairs = n()`, `mean_shared = round(mean(shared), 1)`, `min_shared = min(shared)`, and `max_shared = max(shared)` by `pairing`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-10
+#| echo: false
+learnr2::question(
+  "Because co_mat is symmetric and its diagonal holds single-film cast sizes, subassigning NA onto lower.tri(upper_co, diag = TRUE) isolates each of the 21 unique film pairs once. Replace the code in that chunk to set upper_co <- co_mat and upper_co[lower.tri(upper_co, diag = TRUE)] <- NA, reshape the non-missing cells into a tibble with pivot_longer(..., values_drop_na = TRUE) from tidyr, classify each pair as \"Within trilogy\" (both in Ep I-Ep III or both in Ep IV-Ep VI) versus \"Across trilogies\", and summarize pairs = n(), mean_shared = round(mean(shared), 1), min_shared = min(shared), and max_shared = max(shared) by pairing. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-10-answer
+#| echo: true
+ep_films <- c(
+  "Ep I"   = "The Phantom Menace",
+  "Ep II"  = "Attack of the Clones",
+  "Ep III" = "Revenge of the Sith",
+  "Ep IV"  = "A New Hope",
+  "Ep V"   = "The Empire Strikes Back",
+  "Ep VI"  = "Return of the Jedi",
+  "Ep VII" = "The Force Awakens"
+)
+appear <- sapply(ep_films, \(f) as.integer(map_lgl(starwars$films, \(x) f %in% x)))
+co_mat <- t(appear) %*% appear
+upper_co <- co_mat
+upper_co[lower.tri(upper_co, diag = TRUE)] <- NA
+
+trilogy_of <- function(ep) {
+  case_when(
+    ep %in% c("Ep I", "Ep II", "Ep III") ~ "Prequel",
+    ep %in% c("Ep IV", "Ep V", "Ep VI") ~ "Original",
+    TRUE ~ "Sequel"
+  )
+}
+
+as_tibble(upper_co, rownames = "film_1") |>
+  pivot_longer(-film_1, names_to = "film_2", values_to = "shared", values_drop_na = TRUE) |>
+  mutate(
+    pairing = if_else(
+      trilogy_of(film_1) == trilogy_of(film_2),
+      "Within trilogy",
+      "Across trilogies"
+    )
+  ) |>
+  summarize(
+    pairs = n(),
+    mean_shared = round(mean(shared), 1),
+    min_shared = min(shared),
+    max_shared = max(shared),
+    .by = pairing
+  )
+```
+
+###
+
+Masking the lower triangle and diagonal with `upper_co[lower.tri(upper_co, diag = TRUE)] <- NA` leaves the exact `21` unique film pairs (`7 * 6 / 2`). The `6` within-trilogy pairs share `14.5` named characters on average (`9` to `22`), nearly triple the `5.5` average across the `15` cross-trilogy pairs (`1` to `11`, peaking at `11` where `Ep III` bridges directly into `Ep IV`).
+
+### Exercise 11
+
+Pipe that upper-triangle pair table (`upper_co` with `film_1` and `film_2` converted to factors ordered by `names(ep_films)`) into **[ggplot2](https://ggplot2.tidyverse.org/)** to plot `film_2` on the x-axis, `fct_rev(film_1)` from **[forcats](https://forcats.tidyverse.org/)** on the y-axis, and `shared` mapped to `fill` with `geom_tile()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-11
+#| echo: false
+learnr2::question(
+  "Pipe that upper-triangle pair table (upper_co with film_1 and film_2 converted to factors ordered by names(ep_films)) into ggplot2 to plot film_2 on the x-axis, fct_rev(film_1) from forcats on the y-axis, and shared mapped to fill with geom_tile(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-11-answer
+#| echo: true
+#| fig-alt: "Upper-triangular tile plot of shared named characters across the 21 pairs of Star Wars Episodes I through VII. Two bright clusters stand out for Episodes I-III and Episodes IV-VI, while the cells comparing Episodes I-II against Episode VII sit at the bottom of the scale."
+ep_films <- c(
+  "Ep I"   = "The Phantom Menace",
+  "Ep II"  = "Attack of the Clones",
+  "Ep III" = "Revenge of the Sith",
+  "Ep IV"  = "A New Hope",
+  "Ep V"   = "The Empire Strikes Back",
+  "Ep VI"  = "Return of the Jedi",
+  "Ep VII" = "The Force Awakens"
+)
+appear <- sapply(ep_films, \(f) as.integer(map_lgl(starwars$films, \(x) f %in% x)))
+upper_co <- t(appear) %*% appear
+upper_co[lower.tri(upper_co, diag = TRUE)] <- NA
+
+as_tibble(upper_co, rownames = "film_1") |>
+  pivot_longer(-film_1, names_to = "film_2", values_to = "shared", values_drop_na = TRUE) |>
+  mutate(
+    film_1 = factor(film_1, levels = names(ep_films)),
+    film_2 = factor(film_2, levels = names(ep_films))
+  ) |>
+  ggplot(aes(x = film_2, y = fct_rev(film_1), fill = shared)) +
+  geom_tile()
+```
+
+###
+
+Subassigning `NA` to `lower.tri(upper_co, diag = TRUE)` eliminates every duplicate mirror cell and self-pair before plotting, making the two trilogy blocks jump out cleanly. Without numbers inside the tiles, though, readers cannot tell that the `Ep III`–`Ep IV` bridge (`11` characters) is eleven times stronger than `Ep I`–`Ep VII` (`1` character).
+
+### Exercise 12
+
+Improve the plot. Add white tile borders (`color = "white", linewidth = 0.8`) and exact count labels (`geom_label(aes(label = shared), fill = "white", linewidth = 0, size = 3.3)`), and give the plot a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add white tile borders (color = \"white\", linewidth = 0.8) and exact count labels (geom_label(aes(label = shared), fill = \"white\", linewidth = 0, size = 3.3)), and give the plot a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-operators-and-subassignment-12-answer
+#| echo: true
+#| fig-alt: "Labeled upper-triangular heatmap of shared named characters across all 21 pairs of Star Wars Episodes I through VII. Within-trilogy pairs show 16, 17, and 22 shared characters in the Prequels and 9, 10, and 13 in the Original trilogy, Episode III shares 11 characters with Episode IV, and Episodes I and II share just 1 character with Episode VII."
+ep_films <- c(
+  "Ep I"   = "The Phantom Menace",
+  "Ep II"  = "Attack of the Clones",
+  "Ep III" = "Revenge of the Sith",
+  "Ep IV"  = "A New Hope",
+  "Ep V"   = "The Empire Strikes Back",
+  "Ep VI"  = "Return of the Jedi",
+  "Ep VII" = "The Force Awakens"
+)
+appear <- sapply(ep_films, \(f) as.integer(map_lgl(starwars$films, \(x) f %in% x)))
+upper_co <- t(appear) %*% appear
+upper_co[lower.tri(upper_co, diag = TRUE)] <- NA
+
+as_tibble(upper_co, rownames = "film_1") |>
+  pivot_longer(-film_1, names_to = "film_2", values_to = "shared", values_drop_na = TRUE) |>
+  mutate(
+    film_1 = factor(film_1, levels = names(ep_films)),
+    film_2 = factor(film_2, levels = names(ep_films))
+  ) |>
+  ggplot(aes(x = film_2, y = fct_rev(film_1), fill = shared)) +
+  geom_tile(color = "white", linewidth = 0.8) +
+  geom_label(aes(label = shared), fill = "white", linewidth = 0, size = 3.3) +
+  theme_minimal() +
+  labs(
+    title = "Shared Named Characters Across Seven Star Wars Films",
+    subtitle = "Same-trilogy films share 9 to 22 characters (mean 14.5), whereas Episodes I and II\nshare only 1 character (R2-D2) with Episode VII",
+    x = "Later episode",
+    y = "Earlier episode",
+    fill = "Shared\ncharacters",
+    caption = "Source: dplyr::starwars dataset (Star Wars API, Episodes I to VII)"
+  )
+```
+
+###
+
+Notice how `Ep III` (*Revenge of the Sith*) acts as the narrative hinge between trilogies, sharing `11` characters with `Ep IV` (*A New Hope*)—more than `Ep IV` shares with `Ep V` (`9`) or `Ep VI` (`10`)! By `Ep VII` (*The Force Awakens*), `5` to `6` Original-trilogy characters return (`Luke`, `Leia`, `Han`, `Chewbacca`, `R2-D2`, and `Ackbar`), while `R2-D2` is the lone character left from `Ep I` and `Ep II`.
+
+### Exercise 13
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Map shared characters across Star Wars films
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: subsetting-operators-and-subassignment-13
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Map shared characters across Star Wars films In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+4d91a6c (HEAD -> main, origin/main) Map shared characters across Star Wars films
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Saving a clean commit before starting the second question preserves your Star Wars heatmap in version history. Next we turn to how subsetting powers the data-wrangling verbs you use every day.
+
+## Subsetting applications
+
+Section 4.5 of *Advanced R* walks through eight non-obvious applications of subsetting: character lookup tables, `match()`, `sample()` bootstraps, `order()`, `rep()` count expansion, column removal with `setdiff()`, logical conditions, and Boolean-versus-set algebra with `which()`. Applying all eight to `flights`, `airlines`, and `airports` from **nycflights13** uncovers `7,602` unindexed Caribbean flights, `3` transcontinental flights that made up over an hour in the air, and why `12` of `16` NYC airlines arrive early on the median flight yet late on the mean.
+
+### Exercise 1
+
+Character matching is a powerful way to build lookup tables. Start a new chunk that creates a named character vector `lookup <- setNames(str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"), airlines$carrier)` and prints both `lookup[c("UA", "B6", "EV", "OO", "HA")]` and `unname(lookup[c("UA", "B6", "EV", "OO", "HA")])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-1
+#| echo: false
+learnr2::question(
+  "Character matching is a powerful way to build lookup tables. Start a new chunk that creates a named character vector lookup <- setNames(str_remove(airlines$name, \" Inc\\\\.| Co\\\\.| Corporation\"), airlines$carrier) and prints both lookup[c(\"UA\", \"B6\", \"EV\", \"OO\", \"HA\")] and unname(lookup[c(\"UA\", \"B6\", \"EV\", \"OO\", \"HA\")]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-1-answer
+#| echo: true
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+lookup[c("UA", "B6", "EV", "OO", "HA")]
+unname(lookup[c("UA", "B6", "EV", "OO", "HA")])
+```
+
+###
+
+When subsetting with `[`, character names are always matched exactly rather than partially, and repeated carrier codes across `336,776` flights simply repeat the matching airline names. Wrapping `lookup[...]` in `unname()` strips the two-letter carrier names when you want a clean character column.
+
+### Exercise 2
+
+For multi-column lookup tables, combine `match(needles, haystack)` with integer row subsetting `info[id, ]`. Replace the code in that chunk to verify `sum(is.na(match(flights$carrier, airlines$carrier)))`, then compute `dest_id <- match(flights$dest, airports$faa)`, report `sum(is.na(dest_id))`, and tabulate the unmatched destination codes with `table(flights$dest[is.na(dest_id)])`, alongside looking up `airports[match(c("LAX", "HNL", "SJU"), airports$faa), c("faa", "name", "tzone")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-2
+#| echo: false
+learnr2::question(
+  "For multi-column lookup tables, combine match(needles, haystack) with integer row subsetting info[id, ]. Replace the code in that chunk to verify sum(is.na(match(flights$carrier, airlines$carrier))), then compute dest_id <- match(flights$dest, airports$faa), report sum(is.na(dest_id)), and tabulate the unmatched destination codes with table(flights$dest[is.na(dest_id)]), alongside looking up airports[match(c(\"LAX\", \"HNL\", \"SJU\"), airports$faa), c(\"faa\", \"name\", \"tzone\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-2-answer
+#| echo: true
+sum(is.na(match(flights$carrier, airlines$carrier)))
+
+dest_id <- match(flights$dest, airports$faa)
+sum(is.na(dest_id))
+table(flights$dest[is.na(dest_id)])
+
+airports[match(c("LAX", "HNL", "SJU"), airports$faa), c("faa", "name", "tzone")]
+```
+
+###
+
+`match(needles, haystack)` returns the integer position where each needle appears in `haystack`, or `NA` when absent, and subsetting `airports` with `NA` produces an `NA`-filled row for `"SJU"`. While every carrier matches `airlines` (`0` missing), `7,602` flights land at four destinations missing from `airports` (`SJU` `5,819`, `BQN` `896`, `STT` `522`, and `PSE` `365`)—all airports in Puerto Rico and the U.S. Virgin Islands!
+
+### Exercise 3
+
+`order()` takes a vector and returns integer indices that sort rows or columns, while `setdiff(names(df), ...)` drops unwanted columns by character subsetting. Replace the code in that chunk to build `lookup`, summarize non-cancelled flights (`!is.na(arr_delay)`) into `cs` with `flights_n = n()`, `median_delay = median(arr_delay)`, `mean_delay = round(mean(arr_delay), 1)`, and `airline = unname(lookup[carrier])` grouped by `carrier`, and then print all 16 rows of `cs[order(cs$mean_delay, decreasing = TRUE), setdiff(names(cs), "carrier")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-3
+#| echo: false
+learnr2::question(
+  "order() takes a vector and returns integer indices that sort rows or columns, while setdiff(names(df), ...) drops unwanted columns by character subsetting. Replace the code in that chunk to build lookup, summarize non-cancelled flights (!is.na(arr_delay)) into cs with flights_n = n(), median_delay = median(arr_delay), mean_delay = round(mean(arr_delay), 1), and airline = unname(lookup[carrier]) grouped by carrier, and then print all 16 rows of cs[order(cs$mean_delay, decreasing = TRUE), setdiff(names(cs), \"carrier\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-3-answer
+#| echo: true
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+cs <- flights |>
+  filter(!is.na(arr_delay)) |>
+  summarize(
+    flights_n = n(),
+    median_delay = median(arr_delay),
+    mean_delay = round(mean(arr_delay), 1),
+    .by = carrier
+  ) |>
+  mutate(airline = unname(lookup[carrier]))
+
+cs[order(cs$mean_delay, decreasing = TRUE), setdiff(names(cs), "carrier")] |>
+  print(n = 16)
+```
+
+###
+
+Look closely at `median_delay` next to `mean_delay` across all 16 airlines: `14` airlines have a negative median (`-1` to `-17` minutes), yet `14` airlines have a positive mean (`0.4` to `21.9` minutes), leaving `12` airlines early by the median and late by the mean! SkyWest Airlines stands out most starkly of all, with a `-7` minute median alongside an `11.9` minute mean across just `29` flights.
+
+### Exercise 4
+
+When identical values have been collapsed into a count column `n`, `rep()` and integer subsetting uncollapse them because `rep(x, y)` repeats `x[i]` `y[i]` times. Replace the code in that chunk to collapse SkyWest's (`carrier == "OO"`, `!is.na(arr_delay)`) arrival delays with `oo_counts <- count(..., arr_delay, name = "n")`, report `nrow(oo_counts)`, and then uncollapse back to individual flights with `oo_raw <- oo_counts[rep(seq_len(nrow(oo_counts)), oo_counts$n), ]` and print `sort(oo_raw$arr_delay)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-4
+#| echo: false
+learnr2::question(
+  "When identical values have been collapsed into a count column n, rep() and integer subsetting uncollapse them because rep(x, y) repeats x[i] y[i] times. Replace the code in that chunk to collapse SkyWest's (carrier == \"OO\", !is.na(arr_delay)) arrival delays with oo_counts <- count(..., arr_delay, name = \"n\"), report nrow(oo_counts), and then uncollapse back to individual flights with oo_raw <- oo_counts[rep(seq_len(nrow(oo_counts)), oo_counts$n), ] and print sort(oo_raw$arr_delay). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-4-answer
+#| echo: true
+oo_counts <- flights |>
+  filter(carrier == "OO", !is.na(arr_delay)) |>
+  count(arr_delay, name = "n")
+
+nrow(oo_counts)
+
+oo_raw <- oo_counts[rep(seq_len(nrow(oo_counts)), oo_counts$n), ]
+sort(oo_raw$arr_delay)
+```
+
+###
+
+Expanding the `22` unique delay rows with `rep(seq_len(nrow(oo_counts)), oo_counts$n)` reconstructs all `29` SkyWest flights (`-24`, `-8`, and `-7` appear multiple times). Nineteen of SkyWest's `29` flights landed early (`-26` to `-2` minutes, putting the 15th sorted value at `-7`), while three severe delays (`107`, `140`, and `157` minutes) single-handedly pull its mean up to `11.9` minutes!
+
+### Exercise 5
+
+You can use integer indices from `sample(..., replace = TRUE)` to bootstrap any vector or data frame and measure uncertainty. Replace the code in that chunk to set `set.seed(1)`, filter `flights` to the three small-fleet airlines `c("F9", "OO", "AS")` with `!is.na(arr_delay)`, and for each airline draw `1,000` bootstrap resamples via `colMeans(matrix(x[sample.int(length(x), length(x) * 1000L, replace = TRUE)], nrow = length(x)))` to report `n`, `mean_delay`, bootstrap `se`, and the 2.5% and 97.5% quantiles `lo` and `hi` (all rounded to 1 decimal place). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-5
+#| echo: false
+learnr2::question(
+  "You can use integer indices from sample(..., replace = TRUE) to bootstrap any vector or data frame and measure uncertainty. Replace the code in that chunk to set set.seed(1), filter flights to the three small-fleet airlines c(\"F9\", \"OO\", \"AS\") with !is.na(arr_delay), and for each airline draw 1,000 bootstrap resamples via colMeans(matrix(x[sample.int(length(x), length(x) * 1000L, replace = TRUE)], nrow = length(x))) to report n, mean_delay, bootstrap se, and the 2.5% and 97.5% quantiles lo and hi (all rounded to 1 decimal place). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-5-answer
+#| echo: true
+set.seed(1)
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+
+flights |>
+  filter(carrier %in% c("F9", "OO", "AS"), !is.na(arr_delay)) |>
+  summarize(
+    n = n(),
+    mean_delay = round(mean(arr_delay), 1),
+    boot = list({
+      x <- arr_delay
+      nx <- length(x)
+      means <- colMeans(matrix(x[sample.int(nx, nx * 1000L, replace = TRUE)], nrow = nx))
+      tibble(
+        se = round(sd(means), 1),
+        lo = round(quantile(means, 0.025), 1),
+        hi = round(quantile(means, 0.975), 1)
+      )
+    }),
+    .by = carrier
+  ) |>
+  unnest(boot) |>
+  mutate(airline = unname(lookup[carrier])) |>
+  arrange(desc(mean_delay))
+```
+
+###
+
+Integer subsetting with `sample.int(..., replace = TRUE)` builds `1,000` bootstrap samples without a statistical formula. Frontier (`n = 681`, `17.7` to `26.8` min) and Alaska (`n = 709`, `-12.7` to `-7.3` min) separate cleanly from zero, whereas SkyWest's tiny `29`-flight sample has a bootstrap standard error of `8.8` minutes and a 95% interval spanning `-3.9` to `30.7` minutes!
+
+### Exercise 6
+
+Logical subsetting combines conditions with the vector operators `&` and `|` (never scalar `&&` and `||`), and De Morgan's laws rewrite `!(X | Y)` as `!X & !Y`. Replace the code in that chunk to filter `flights` to `valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ]`, verify `identical(!(valid$dep_delay > 0 | valid$arr_delay > 0), valid$dep_delay <= 0 & valid$arr_delay <= 0)`, and report a summary list with `n_valid = nrow(valid)`, `pct_early_or_ontime = round(mean(valid$arr_delay <= 0), 3)`, `pct_over_60 = round(mean(valid$arr_delay > 60), 3)`, and `mean_when_over_60 = round(mean(valid$arr_delay[valid$arr_delay > 60]), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-6
+#| echo: false
+learnr2::question(
+  "Logical subsetting combines conditions with the vector operators & and | (never scalar && and ||), and De Morgan's laws rewrite !(X | Y) as !X & !Y. Replace the code in that chunk to filter flights to valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ], verify identical(!(valid$dep_delay > 0 | valid$arr_delay > 0), valid$dep_delay <= 0 & valid$arr_delay <= 0), and report a summary list with n_valid = nrow(valid), pct_early_or_ontime = round(mean(valid$arr_delay <= 0), 3), pct_over_60 = round(mean(valid$arr_delay > 60), 3), and mean_when_over_60 = round(mean(valid$arr_delay[valid$arr_delay > 60]), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-6-answer
+#| echo: true
+valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ]
+
+list(
+  de_morgan_identical = identical(
+    !(valid$dep_delay > 0 | valid$arr_delay > 0),
+    valid$dep_delay <= 0 & valid$arr_delay <= 0
+  ),
+  n_valid = nrow(valid),
+  pct_early_or_ontime = round(mean(valid$arr_delay <= 0), 3),
+  pct_over_60 = round(mean(valid$arr_delay > 60), 3),
+  mean_when_over_60 = round(mean(valid$arr_delay[valid$arr_delay > 60]), 1)
+)
+```
+
+###
+
+De Morgan's equivalence holds across all `327,346` completed flights (`TRUE`). Because `59.4%` (`0.594`) of completed flights land on time or early (`arr_delay <= 0`), the overall median is negative, yet the `8.5%` (`0.085`) of flights delayed past an hour average a massive `121.2` minutes late and drag airline means above zero.
+
+### Exercise 7
+
+`which()` converts a Boolean vector into integer positions, and set operations (`intersect()`, `union()`, `setdiff()`) shine when `TRUE`s are rare. Replace the code in that chunk to define `unwhich <- function(x, n) { out <- rep_len(FALSE, n); out[x] <- TRUE; out }`, find `made_up <- intersect(which(valid$dep_delay > 60), which(valid$arr_delay <= 0))` on `valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ]`, verify `identical(unwhich(made_up, nrow(valid)), valid$dep_delay > 60 & valid$arr_delay <= 0)`, compare `as.numeric(obj_size(valid$dep_delay > 60 & valid$arr_delay <= 0))` against `as.numeric(obj_size(made_up))`, and print `valid[made_up, c("carrier", "origin", "dest", "dep_delay", "arr_delay", "distance")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-7
+#| echo: false
+learnr2::question(
+  "which() converts a Boolean vector into integer positions, and set operations (intersect(), union(), setdiff()) shine when TRUEs are rare. Replace the code in that chunk to define unwhich <- function(x, n) { out <- rep_len(FALSE, n); out[x] <- TRUE; out }, find made_up <- intersect(which(valid$dep_delay > 60), which(valid$arr_delay <= 0)) on valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ], verify identical(unwhich(made_up, nrow(valid)), valid$dep_delay > 60 & valid$arr_delay <= 0), compare as.numeric(obj_size(valid$dep_delay > 60 & valid$arr_delay <= 0)) against as.numeric(obj_size(made_up)), and print valid[made_up, c(\"carrier\", \"origin\", \"dest\", \"dep_delay\", \"arr_delay\", \"distance\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-7-answer
+#| echo: true
+valid <- flights[!is.na(flights$dep_delay) & !is.na(flights$arr_delay), ]
+unwhich <- function(x, n) {
+  out <- rep_len(FALSE, n)
+  out[x] <- TRUE
+  out
+}
+
+bool_vec <- valid$dep_delay > 60 & valid$arr_delay <= 0
+made_up <- intersect(which(valid$dep_delay > 60), which(valid$arr_delay <= 0))
+
+identical(unwhich(made_up, nrow(valid)), bool_vec)
+c(bool_bytes = as.numeric(obj_size(bool_vec)), set_bytes = as.numeric(obj_size(made_up)))
+valid[made_up, c("carrier", "origin", "dest", "dep_delay", "arr_delay", "distance")]
+```
+
+###
+
+When a condition has very few `TRUE`s and hundreds of thousands of `FALSE`s, the integer set `made_up` takes `64` bytes compared to `1,309,432` bytes (`1.31` MB) for `bool_vec`—over `20,000` times less memory! Only `3` flights out of `327,346` (`UA` and `VX` to `LAX`, and `DL` to `LAS`, all `2,248` to `2,475` miles west) departed more than `60` minutes late (`61` to `63` min) and still touched down on time or early.
+
+### Exercise 8
+
+Avoid switching from `x[y]` to `x[which(y)]` casually because of two classic traps: `which()` silently drops `NA`s, and `x[-which(y)]` wipes out *every* row when `y` is all `FALSE`! Test both traps on `f1000 <- as.data.frame(flights[1:1000, c("carrier", "arr_delay", "distance")])`: print a named integer vector comparing `nrow(f1000[f1000$arr_delay > 60, ])`, `sum(is.na(f1000[f1000$arr_delay > 60, "carrier"]))`, `nrow(f1000[which(f1000$arr_delay > 60), ])`, `nrow(f1000[!(f1000$distance > 5000), ])`, and `nrow(f1000[-which(f1000$distance > 5000), ])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-8
+#| echo: false
+learnr2::question(
+  "Avoid switching from x[y] to x[which(y)] casually because of two classic traps: which() silently drops NAs, and x[-which(y)] wipes out every row when y is all FALSE! Test both traps on f1000 <- as.data.frame(flights[1:1000, c(\"carrier\", \"arr_delay\", \"distance\")]): print a named integer vector comparing nrow(f1000[f1000$arr_delay > 60, ]), sum(is.na(f1000[f1000$arr_delay > 60, \"carrier\"])), nrow(f1000[which(f1000$arr_delay > 60), ]), nrow(f1000[!(f1000$distance > 5000), ]), and nrow(f1000[-which(f1000$distance > 5000), ]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-8-answer
+#| echo: true
+f1000 <- as.data.frame(flights[1:1000, c("carrier", "arr_delay", "distance")])
+c(
+  logical_rows = nrow(f1000[f1000$arr_delay > 60, ]),
+  na_phantom_rows = sum(is.na(f1000[f1000$arr_delay > 60, "carrier"])),
+  which_rows = nrow(f1000[which(f1000$arr_delay > 60), ]),
+  not_gt_5000 = nrow(f1000[!(f1000$distance > 5000), ]),
+  neg_which_gt_5000 = nrow(f1000[-which(f1000$distance > 5000), ])
+)
+```
+
+###
+
+In `f1000`, logical subsetting turns `11` missing `arr_delay` values into `11` all-`NA` phantom rows (`74` rows vs `63` from `which()`), which is why explicit `!is.na(arr_delay)` is much clearer than relying on `which()`'s side effect. Even more dangerously, no NYC flight exceeds `5,000` miles (Honolulu is `4,983` miles), so `which(f1000$distance > 5000)` is `integer(0)`, `-integer(0)` is still `integer(0)`, and `f1000[-which(...), ]` returns `0` rows instead of all `1,000`!
+
+### Exercise 9
+
+Now combine our `lookup` table with logical subsetting across all `327,346` non-cancelled flights to quantify the mean-minus-median gap for all 16 airlines. Replace the code in that chunk to summarize `n = n()`, `median_delay = median(arr_delay)`, `mean_delay = round(mean(arr_delay), 1)`, `gap = round(mean(arr_delay) - median(arr_delay), 1)`, and `pct_over_60 = round(mean(arr_delay > 60), 3)` by `carrier`, add `airline = unname(lookup[carrier])`, sort by `desc(mean_delay)`, and print all `16` rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: subsetting-applications-9
+#| echo: false
+learnr2::question(
+  "Now combine our lookup table with logical subsetting across all 327,346 non-cancelled flights to quantify the mean-minus-median gap for all 16 airlines. Replace the code in that chunk to summarize n = n(), median_delay = median(arr_delay), mean_delay = round(mean(arr_delay), 1), gap = round(mean(arr_delay) - median(arr_delay), 1), and pct_over_60 = round(mean(arr_delay > 60), 3) by carrier, add airline = unname(lookup[carrier]), sort by desc(mean_delay), and print all 16 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-9-answer
+#| echo: true
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+
+flights |>
+  filter(!is.na(arr_delay)) |>
+  summarize(
+    n = n(),
+    median_delay = median(arr_delay),
+    mean_delay = round(mean(arr_delay), 1),
+    gap = round(mean(arr_delay) - median(arr_delay), 1),
+    pct_over_60 = round(mean(arr_delay > 60), 3),
+    .by = carrier
+  ) |>
+  mutate(airline = unname(lookup[carrier])) |>
+  arrange(desc(mean_delay)) |>
+  print(n = 16)
+```
+
+###
+
+Every single airline's mean sits `6.1` to `18.9` minutes above its median (`gap`), tracking `pct_over_60`: airlines where `11.3%` to `13.8%` of flights exceed an hour late (`SkyWest`, `Mesa`, `ExpressJet`, `Frontier`, `AirTran`) suffer `15.1` to `18.9` minute gaps, whereas Hawaiian (`2.3%` over 60 min) has the smallest gap at `6.1` minutes. Only Alaska (`-9.9` mean, `-17` median) and Hawaiian (`-6.9` mean, `-13` median) stay negative on both measures.
+
+### Exercise 10
+
+Reshape the unrounded `median_delay` and `mean_delay` summary per airline with `pivot_longer()` from **tidyr** and plot `delay` on the x-axis against `fct_reorder(airline, delay, .fun = max)` from **forcats** on the y-axis using `geom_point()` colored by `statistic`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: subsetting-applications-10
+#| echo: false
+learnr2::question(
+  "Reshape the unrounded median_delay and mean_delay summary per airline with pivot_longer() from tidyr and plot delay on the x-axis against fct_reorder(airline, delay, .fun = max) from forcats on the y-axis using geom_point() colored by statistic. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-10-answer
+#| echo: true
+#| fig-alt: "Dot plot of median_delay and mean_delay in minutes across all 16 NYC airlines, sorted from Alaska Airlines at the bottom to Frontier Airlines at the top. For every airline, the median point sits well to the left of the mean point, with 12 airlines straddling zero between a negative median and a positive mean."
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+
+flights |>
+  filter(!is.na(arr_delay)) |>
+  summarize(
+    median_delay = median(arr_delay),
+    mean_delay = mean(arr_delay),
+    .by = carrier
+  ) |>
+  mutate(airline = unname(lookup[carrier])) |>
+  pivot_longer(
+    c(median_delay, mean_delay),
+    names_to = "statistic",
+    values_to = "delay"
+  ) |>
+  ggplot(aes(x = delay, y = fct_reorder(airline, delay, .fun = max), color = statistic)) +
+  geom_point()
+```
+
+###
+
+Using `unname(lookup[carrier])` gives readable airline names directly on the y-axis without a database join. Adding a vertical reference line at `0` minutes and horizontal connecting segments will make it unmistakable which `12` airlines cross from early medians into late means.
+
+### Exercise 11
+
+Improve the plot into a dumbbell chart. Add a dashed vertical line at `0` (`geom_vline(xintercept = 0, linetype = "dashed", color = "grey50")`), connect each airline's two points with `geom_line(aes(group = airline), color = "grey65", linewidth = 0.8)`, format x-axis ticks with `scales::label_number(suffix = " min")` from **[scales](https://scales.r-lib.org/)**, label the legend `"Median"` and `"Mean"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: subsetting-applications-11
+#| echo: false
+learnr2::question(
+  "Improve the plot into a dumbbell chart. Add a dashed vertical line at 0 (geom_vline(xintercept = 0, linetype = \"dashed\", color = \"grey50\")), connect each airline's two points with geom_line(aes(group = airline), color = \"grey65\", linewidth = 0.8), format x-axis ticks with scales::label_number(suffix = \" min\") from scales, label the legend \"Median\" and \"Mean\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: subsetting-applications-11-answer
+#| echo: true
+#| fig-alt: "Dumbbell chart comparing Median and Mean arrival delay in minutes across all 16 NYC airlines in 2013, with a dashed vertical line at 0 min. Frontier Airlines (6 min median, 21.9 min mean) and AirTran Airways (5 min median, 20.1 min mean) sit entirely right of zero, 12 airlines cross zero from negative medians (-1 to -9 min) to positive means (0.4 to 15.8 min), and Hawaiian (-13 to -6.9 min) and Alaska (-17 to -9.9 min) sit entirely left of zero."
+lookup <- setNames(
+  str_remove(airlines$name, " Inc\\.| Co\\.| Corporation"),
+  airlines$carrier
+)
+
+flights |>
+  filter(!is.na(arr_delay)) |>
+  summarize(
+    median_delay = median(arr_delay),
+    mean_delay = mean(arr_delay),
+    .by = carrier
+  ) |>
+  mutate(airline = fct_reorder(unname(lookup[carrier]), mean_delay)) |>
+  pivot_longer(
+    c(median_delay, mean_delay),
+    names_to = "statistic",
+    values_to = "delay"
+  ) |>
+  ggplot(aes(x = delay, y = airline)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(aes(group = airline), color = "grey65", linewidth = 0.8) +
+  geom_point(aes(color = statistic), size = 2.6) +
+  scale_x_continuous(labels = scales::label_number(suffix = " min")) +
+  scale_color_discrete(
+    breaks = c("median_delay", "mean_delay"),
+    labels = c("Median", "Mean")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Median Versus Mean Arrival Delay Across NYC Airlines",
+    subtitle = "Twelve of 16 airlines arrive early on the median flight yet average a positive delay,\nbecause tail delays pull every airline's mean 6 to 19 minutes above its median",
+    x = "Arrival delay",
+    y = NULL,
+    color = "Statistic",
+    caption = "Source: nycflights13 package (327,346 non-cancelled flights, 2013)"
+  )
+```
+
+###
+
+The dashed zero line splits the 16 airlines into three clear regimes: `2` airlines (`Frontier` and `AirTran`) late on both the median and the mean, `12` airlines whose grey dumbbell crosses zero because padded schedules land typical flights `1` to `9` minutes early while multi-hour delays pull the mean positive, and `2` long-haul western carriers (`Hawaiian` and `Alaska`) early on both.
+
+## Summary
+
+This tutorial covered [Chapter 4: Subsetting](https://adv-r.hadley.nz/subsetting.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned the six ways to subset vectors, how `[`, `[[`, and `$` differ across lists, matrices, data frames, and tibbles, how subassignment modifies objects in place, and how subsetting powers lookup tables, matching, bootstrap resampling, and set operations.
+
+For strict, type-stable alternatives to base R's `[` and `[[`, read the documentation for **[vctrs](https://vctrs.r-lib.org/)**, which powers column and row subsetting across modern tidyverse packages. For safe indexing and in-place modification inside deeply nested lists and JSON responses, read the `pluck()` and `assign_in()` [reference page](https://purrr.tidyverse.org/reference/pluck.html) in **purrr**.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/subsetting/blob/main/analysis.qmd
+```
+
+###
+
+Whenever you write a function that subsets a matrix or data frame with `[`, remember to pass `drop = FALSE` or convert inputs to a **tibble** first. That single habit prevents your code from breaking the first time a caller supplies a one-row or one-column input.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/subsetting/
+```
+
+###
+
+Subsetting operators sit underneath higher-level verbs like `filter()`, `select()`, `arrange()`, and `left_join()`. Knowing how `[`, `[[`, `match()`, `order()`, and `rep()` work directly gives you clean solutions whenever a problem falls outside tabular verbs, such as matrix algebra, sparse index sets, or bootstrap resampling.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "subsetting")
+```

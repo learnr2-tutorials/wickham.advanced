@@ -1,0 +1,1272 @@
+---
+title: "Evaluation"
+subtitle: "Evaluating expressions and nested quosures to measure in-flight delay recovery, and using data masks and pronouns to uncover Simpson's paradox in penguin bills."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 20
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(nycflights13)
+library(palmerpenguins)
+library(lobstr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 20: Evaluation](https://adv-r.hadley.nz/evaluation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how `eval()` executes expressions in custom environments, how quosures and data masks in **[rlang](https://rlang.r-lib.org/)** power tidy evaluation across **[dplyr](https://dplyr.tidyverse.org/)**, and how pronouns and call reconstruction avoid variable-shadowing bugs when wrapping functions like `subset()` and `lm()`.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `evaluation`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Evaluation"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named evaluation. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Evaluation\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+The user-facing inverse of quotation is unquotation, which gives the user the ability to selectively evaluate parts of a quoted argument. The developer-facing complement of quotation is evaluation, which gives the developer the ability to evaluate quoted expressions in custom environments to achieve specific goals.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **rlang**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[palmerpenguins](https://allisonhorst.github.io/palmerpenguins/)**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, nycflights13, palmerpenguins, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(nycflights13)
+library(palmerpenguins)
+library(lobstr)
+```
+
+###
+
+Together, quasiquotation, quosures, and data masks form tidy evaluation, a principled approach to non-standard evaluation that works both interactively and inside other functions. We will test those tools on the 336,776 flights in **nycflights13** and the 344 penguins in **palmerpenguins**.
+
+## Evaluating expressions and quosures
+
+Base R's `eval()` pairs an expression with an environment, powering tools like `local()` and `source()`, while **rlang**'s quosures bundle an expression and its home environment into a single object. This topic builds `local2()`, `source2()`, and a quosure range builder to combine conditions from separate environments without variable-name collisions, discovering how flight distance governs whether late departures from New York City still land on time.
+
+### Exercise 1
+
+Start a new chunk that sets `x <- 10` and `y <- 2`, then runs four calls in order: `eval(expr(x + y))`, `eval(expr(x + y), env(x = 1000))`, `eval(print(x + 1), env(x = 1000))`, and `eval(expr(print(x + 1)), env(x = 1000))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that sets x <- 10 and y <- 2, then runs four calls in order: eval(expr(x + y)), eval(expr(x + y), env(x = 1000)), eval(print(x + 1), env(x = 1000)), and eval(expr(print(x + 1)), env(x = 1000)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-1-answer
+#| echo: true
+x <- 10
+y <- 2
+eval(expr(x + y))
+eval(expr(x + y), env(x = 1000))
+eval(print(x + 1), env(x = 1000))
+eval(expr(print(x + 1)), env(x = 1000))
+```
+
+###
+
+None of R's evaluation functions quote their inputs, so the first argument to `eval()` is evaluated normally unless you wrap it in `expr()`. Forgetting `expr()` runs `print(x + 1)` immediately in the current environment to print `11`, whereas quoting it lets `eval()` look up `x` inside `env(x = 1000)` and print `1001`.
+
+### Exercise 2
+
+Replace the code in that chunk with `local2 <- function(expr)` that creates a child environment `env <- env(caller_env())` and calls `eval(enexpr(expr), env)`. Use `local2()` to extract `dep <- flights$dep_delay` and `arr <- flights$arr_delay`, identify late departures with `valid <- !is.na(dep) & !is.na(arr) & dep >= 15`, and return `round(mean(arr[valid] <= 0), 3)`. Then print that rate alongside `exists("dep")` and the combined byte size `as.numeric(obj_size(flights$dep_delay)) + as.numeric(obj_size(flights$arr_delay))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with local2 <- function(expr) that creates a child environment env <- env(caller_env()) and calls eval(enexpr(expr), env). Use local2() to extract dep <- flights$dep_delay and arr <- flights$arr_delay, identify late departures with valid <- !is.na(dep) & !is.na(arr) & dep >= 15, and return round(mean(arr[valid] <= 0), 3). Then print that rate alongside exists(\"dep\") and the combined byte size as.numeric(obj_size(flights$dep_delay)) + as.numeric(obj_size(flights$arr_delay)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-2-answer
+#| echo: true
+local2 <- function(expr) {
+  env <- env(caller_env())
+  eval(enexpr(expr), env)
+}
+
+recovery_rate <- local2({
+  dep <- flights$dep_delay
+  arr <- flights$arr_delay
+  valid <- !is.na(dep) & !is.na(arr) & dep >= 15
+  round(mean(arr[valid] <= 0), 3)
+})
+
+recovery_rate
+exists("dep")
+as.numeric(obj_size(flights$dep_delay)) + as.numeric(obj_size(flights$arr_delay))
+```
+
+###
+
+`local2()` evaluates a captured expression in a new child environment whose parent is `caller_env()`, so assignments stay isolated while outer objects like `flights` remain visible. Only `0.069` (6.9%) of flights leaving at least 15 minutes late manage to land on time or early, and `exists("dep")` returns `FALSE`, keeping 5,388,512 bytes of temporary vectors out of your workspace.
+
+### Exercise 3
+
+Start a new chunk that defines `source2 <- function(path, env = caller_env())` by collapsing `readLines(path, warn = FALSE)` with `"\n"`, parsing it with `parse_exprs()`, evaluating each expression in `env` inside a `for` loop, and returning `invisible(res)`. Write `"faa_cutoff <- 15"` and `"sum(flights$dep_delay >= faa_cutoff, na.rm = TRUE)"` to a `tempfile(fileext = ".R")` with `writeLines()`, run `n_late <- source2(tmp)`, and print `c(faa_cutoff = faa_cutoff, n_late = n_late)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-3
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines source2 <- function(path, env = caller_env()) by collapsing readLines(path, warn = FALSE) with \"\\n\", parsing it with parse_exprs(), evaluating each expression in env inside a for loop, and returning invisible(res). Write \"faa_cutoff <- 15\" and \"sum(flights$dep_delay >= faa_cutoff, na.rm = TRUE)\" to a tempfile(fileext = \".R\") with writeLines(), run n_late <- source2(tmp), and print c(faa_cutoff = faa_cutoff, n_late = n_late). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-3-answer
+#| echo: true
+source2 <- function(path, env = caller_env()) {
+  file <- paste(readLines(path, warn = FALSE), collapse = "\n")
+  exprs <- parse_exprs(file)
+
+  res <- NULL
+  for (i in seq_along(exprs)) {
+    res <- eval(exprs[[i]], env)
+  }
+
+  invisible(res)
+}
+
+tmp <- tempfile(fileext = ".R")
+writeLines(
+  c("faa_cutoff <- 15", "sum(flights$dep_delay >= faa_cutoff, na.rm = TRUE)"),
+  tmp
+)
+n_late <- source2(tmp)
+c(faa_cutoff = faa_cutoff, n_late = n_late)
+```
+
+###
+
+`source2()` combines `parse_exprs()` with `eval()` to execute every parsed expression in the caller environment and invisibly return the last value, just like `base::source()`. Evaluating those two lines binds `faa_cutoff` to `15` in the chunk environment and counts `72,914` New York departures that met the Federal Aviation Administration's 15-minute delay threshold in 2013.
+
+### Exercise 4
+
+Replace the code in that chunk to inspect how **rlang** builds and stores quosures. Construct `q1 <- new_quosure(expr(x + y), env(x = 1, y = 10))`, evaluate it with `eval_tidy(q1)`, and print `class(q1)`, `is_call(q1)`, and `get_expr(q1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect how rlang builds and stores quosures. Construct q1 <- new_quosure(expr(x + y), env(x = 1, y = 10)), evaluate it with eval_tidy(q1), and print class(q1), is_call(q1), and get_expr(q1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-4-answer
+#| echo: true
+q1 <- new_quosure(expr(x + y), env(x = 1, y = 10))
+eval_tidy(q1)
+class(q1)
+is_call(q1)
+get_expr(q1)
+```
+
+###
+
+The name quosure is a portmanteau of quoting and closure, because a quosure both quotes an expression and encloses its environment in a subclass of `"formula"`. Here `q1` has class `c("quosure", "formula")`, tests `TRUE` with `is_call()`, exposes `x + y` via `get_expr()`, and evaluates to `11` under `eval_tidy()`.
+
+### Exercise 5
+
+Replace the code in that chunk to test how `enquos()` tracks environments across `...`. Define `f <- function(...) { x <- 1; g(..., f = x) }` and `g <- function(...) enquos(...)`, set `x <- 0` in the current environment, capture `qs <- f(global = x)`, and evaluate every captured quosure with `map_dbl(qs, eval_tidy)` from **[purrr](https://purrr.tidyverse.org/)**. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test how enquos() tracks environments across .... Define f <- function(...) { x <- 1; g(..., f = x) } and g <- function(...) enquos(...), set x <- 0 in the current environment, capture qs <- f(global = x), and evaluate every captured quosure with map_dbl(qs, eval_tidy) from purrr. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-5-answer
+#| echo: true
+f <- function(...) {
+  x <- 1
+  g(..., f = x)
+}
+g <- function(...) {
+  enquos(...)
+}
+
+x <- 0
+qs <- f(global = x)
+map_dbl(qs, eval_tidy)
+```
+
+###
+
+Quosures are essential when working with `...` because each argument forwarded through `...` can come from a different environment. Even though both elements of `qs` capture the identical symbol `x`, `map_dbl(qs, eval_tidy)` resolves `global` to `0` and `f` to `1`.
+
+### Exercise 6
+
+Replace the code in that chunk to embed two quosures with identical symbol names inside one expression. Create `q2 <- new_quosure(expr(x), env(x = 1))` and `q3 <- new_quosure(expr(x), env(x = 10))`, splice them into `combo <- expr(!!q2 + !!q3)`, inspect the structure with `expr_print(combo)`, and evaluate `eval_tidy(combo)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to embed two quosures with identical symbol names inside one expression. Create q2 <- new_quosure(expr(x), env(x = 1)) and q3 <- new_quosure(expr(x), env(x = 10)), splice them into combo <- expr(!!q2 + !!q3), inspect the structure with expr_print(combo), and evaluate eval_tidy(combo). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-6-answer
+#| echo: true
+q2 <- new_quosure(expr(x), env(x = 1))
+q3 <- new_quosure(expr(x), env(x = 10))
+
+combo <- expr(!!q2 + !!q3)
+expr_print(combo)
+eval_tidy(combo)
+```
+
+###
+
+Quasiquotation lets you inline quosures inside a larger expression, and `expr_print()` marks each embedded quosure with `^` so you can spot nested scopes. When `eval_tidy(combo)` runs, each `^x` looks up `x` in its own enclosed environment to return `11` without colliding.
+
+### Exercise 7
+
+Now put nested quosures to work on real flight data. Replace the code in that chunk to filter `done <- flights |> filter(!is.na(dep_delay), !is.na(arr_delay))`, and write `make_window_quo <- function(x, low, high = Inf)` returning `new_quosure(expr(x >= low & x <= high), env(x = x, low = low, high = high))`. Build `q_mod <- make_window_quo(done$dep_delay, 15, 29)`, `q_sev <- make_window_quo(done$dep_delay, 30, 59)`, and `q_rec <- make_window_quo(done$arr_delay, -Inf, 0)`. Print `expr_print(expr(!!q_mod & !!q_rec))`, then report the recovery rates `round(mean(eval_tidy(q_rec)[eval_tidy(q_mod)]), 3)` and `round(mean(eval_tidy(q_rec)[eval_tidy(q_sev)]), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-7
+#| echo: false
+learnr2::question(
+  "Now put nested quosures to work on real flight data. Replace the code in that chunk to filter done <- flights |> filter(!is.na(dep_delay), !is.na(arr_delay)), and write make_window_quo <- function(x, low, high = Inf) returning new_quosure(expr(x >= low & x <= high), env(x = x, low = low, high = high)). Build q_mod <- make_window_quo(done$dep_delay, 15, 29), q_sev <- make_window_quo(done$dep_delay, 30, 59), and q_rec <- make_window_quo(done$arr_delay, -Inf, 0). Print expr_print(expr(!!q_mod & !!q_rec)), then report the recovery rates round(mean(eval_tidy(q_rec)[eval_tidy(q_mod)]), 3) and round(mean(eval_tidy(q_rec)[eval_tidy(q_sev)]), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-7-answer
+#| echo: true
+done <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+make_window_quo <- function(x, low, high = Inf) {
+  new_quosure(
+    expr(x >= low & x <= high),
+    env(x = x, low = low, high = high)
+  )
+}
+
+q_mod <- make_window_quo(done$dep_delay, 15, 29)
+q_sev <- make_window_quo(done$dep_delay, 30, 59)
+q_rec <- make_window_quo(done$arr_delay, -Inf, 0)
+
+expr_print(expr(!!q_mod & !!q_rec))
+c(
+  mod_recovery = round(mean(eval_tidy(q_rec)[eval_tidy(q_mod)]), 3),
+  sev_recovery = round(mean(eval_tidy(q_rec)[eval_tidy(q_sev)]), 3)
+)
+```
+
+###
+
+Every quosure returned by `make_window_quo()` uses the exact same symbol names `x`, `low`, and `high`, so bare expressions would overwrite one another inside `eval()`, whereas `expr(!!q_mod & !!q_rec)` keeps `dep_delay` and `arr_delay` cleanly isolated. Across all 327,346 completed flights, `0.189` (18.9%) of departures delayed 15 to 29 minutes still arrive on time, nearly eight times the `0.024` (2.4%) recovery rate for departures delayed 30 to 59 minutes.
+
+### Exercise 8
+
+Extend that chunk so it groups completed flights into five `dist_band` intervals with `cut(distance, breaks = c(0, 500, 1000, 1500, 2000, Inf), labels = c("Under 500", "500-999", "1,000-1,499", "1,500-1,999", "2,000+"))`. Evaluate `mod_late = eval_tidy(q_mod)`, `mod_rec = eval_tidy(expr(!!q_mod & !!q_rec))`, `sev_late = eval_tidy(q_sev)`, and `sev_rec = eval_tidy(expr(!!q_sev & !!q_rec))`, then summarize `n_mod`, `pct_mod = round(mean(mod_rec[mod_late]), 3)`, `n_sev`, and `pct_sev = round(mean(sev_rec[sev_late]), 3)` by `dist_band`, sorted by `dist_band`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-8
+#| echo: false
+learnr2::question(
+  "Extend that chunk so it groups completed flights into five dist_band intervals with cut(distance, breaks = c(0, 500, 1000, 1500, 2000, Inf), labels = c(\"Under 500\", \"500-999\", \"1,000-1,499\", \"1,500-1,999\", \"2,000+\")). Evaluate mod_late = eval_tidy(q_mod), mod_rec = eval_tidy(expr(!!q_mod & !!q_rec)), sev_late = eval_tidy(q_sev), and sev_rec = eval_tidy(expr(!!q_sev & !!q_rec)), then summarize n_mod, pct_mod = round(mean(mod_rec[mod_late]), 3), n_sev, and pct_sev = round(mean(sev_rec[sev_late]), 3) by dist_band, sorted by dist_band. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-8-answer
+#| echo: true
+done <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+make_window_quo <- function(x, low, high = Inf) {
+  new_quosure(
+    expr(x >= low & x <= high),
+    env(x = x, low = low, high = high)
+  )
+}
+
+q_mod <- make_window_quo(done$dep_delay, 15, 29)
+q_sev <- make_window_quo(done$dep_delay, 30, 59)
+q_rec <- make_window_quo(done$arr_delay, -Inf, 0)
+
+done |>
+  mutate(
+    mod_late = eval_tidy(q_mod),
+    mod_rec = eval_tidy(expr(!!q_mod & !!q_rec)),
+    sev_late = eval_tidy(q_sev),
+    sev_rec = eval_tidy(expr(!!q_sev & !!q_rec)),
+    dist_band = cut(
+      distance,
+      breaks = c(0, 500, 1000, 1500, 2000, Inf),
+      labels = c("Under 500", "500-999", "1,000-1,499", "1,500-1,999", "2,000+")
+    )
+  ) |>
+  summarize(
+    n_mod = sum(mod_late),
+    pct_mod = round(mean(mod_rec[mod_late]), 3),
+    n_sev = sum(sev_late),
+    pct_sev = round(mean(sev_rec[sev_late]), 3),
+    .by = dist_band
+  ) |>
+  arrange(dist_band)
+```
+
+###
+
+Evaluating both nested quosure combinations across distance bands exposes why schedule padding rewards long-haul routes. On hops under 500 miles only `0.100` (10.0%) of 15-to-29-minute delays and `0.004` (0.4%) of 30-to-59-minute delays land on time, whereas on flights of 2,000+ miles recovery climbs to `0.341` (34.1%) and `0.084` (8.4%).
+
+### Exercise 9
+
+Replace that summary print with a **[ggplot2](https://ggplot2.tidyverse.org/)** line-and-point chart. Keep unrounded proportions `pct_mod = mean(mod_rec[mod_late])` and `pct_sev = mean(sev_rec[sev_late])`, pivot them longer into `delay_group` and `recovery_rate`, and plot `recovery_rate` against `dist_band` colored and grouped by `delay_group` with `geom_line()` and `geom_point()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-9
+#| echo: false
+learnr2::question(
+  "Replace that summary print with a ggplot2 line-and-point chart. Keep unrounded proportions pct_mod = mean(mod_rec[mod_late]) and pct_sev = mean(sev_rec[sev_late]), pivot them longer into delay_group and recovery_rate, and plot recovery_rate against dist_band colored and grouped by delay_group with geom_line() and geom_point(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-9-answer
+#| echo: true
+#| fig-alt: "Line and point chart of on-time arrival recovery proportion across five flight-distance bands from Under 500 miles to 2,000+ miles for two departure-delay groups. The pct_mod line rises steadily from 0.100 under 500 miles to 0.341 at 2,000+ miles, while pct_sev rises from near 0.004 to 0.084."
+done <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+make_window_quo <- function(x, low, high = Inf) {
+  new_quosure(
+    expr(x >= low & x <= high),
+    env(x = x, low = low, high = high)
+  )
+}
+
+q_mod <- make_window_quo(done$dep_delay, 15, 29)
+q_sev <- make_window_quo(done$dep_delay, 30, 59)
+q_rec <- make_window_quo(done$arr_delay, -Inf, 0)
+
+done |>
+  mutate(
+    mod_late = eval_tidy(q_mod),
+    mod_rec = eval_tidy(expr(!!q_mod & !!q_rec)),
+    sev_late = eval_tidy(q_sev),
+    sev_rec = eval_tidy(expr(!!q_sev & !!q_rec)),
+    dist_band = cut(
+      distance,
+      breaks = c(0, 500, 1000, 1500, 2000, Inf),
+      labels = c("Under 500", "500-999", "1,000-1,499", "1,500-1,999", "2,000+")
+    )
+  ) |>
+  summarize(
+    pct_mod = mean(mod_rec[mod_late]),
+    pct_sev = mean(sev_rec[sev_late]),
+    .by = dist_band
+  ) |>
+  pivot_longer(
+    c(pct_mod, pct_sev),
+    names_to = "delay_group",
+    values_to = "recovery_rate"
+  ) |>
+  ggplot(aes(x = dist_band, y = recovery_rate, color = delay_group, group = delay_group)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Both curves slope upward across every distance bracket, with the gap between moderate and severe delays widening on coast-to-coast routes. Raw variable names like `pct_mod` and decimal proportions on the y-axis still force the reader to decode what the lines mean.
+
+### Exercise 10
+
+Improve the plot, leaving this clean plot in `analysis.qmd` while deleting earlier exploratory chunks if any remain above it beyond setup. Format the y-axis with `scales::label_percent(accuracy = 1)` from **[scales](https://scales.r-lib.org/)**, relabel the legend entries to `"15–29 min late"` and `"30–59 min late"` with explicit `breaks` in `scale_color_discrete()`, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption noting the completed-flight count. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-10
+#| echo: false
+learnr2::question(
+  "Improve the plot, leaving this clean plot in analysis.qmd while deleting earlier exploratory chunks if any remain above it beyond setup. Format the y-axis with scales::label_percent(accuracy = 1) from scales, relabel the legend entries to \"15–29 min late\" and \"30–59 min late\" with explicit breaks in scale_color_discrete(), and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption noting the completed-flight count. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-expressions-and-quosures-10-answer
+#| echo: true
+#| fig-alt: "Polished line and point chart of on-time arrival recovery percentages by flight distance from New York City airports in 2013. For flights departing 15 to 29 minutes late, on-time arrival climbs from 10.0% under 500 miles to 34.1% on flights of 2,000+ miles, while for flights departing 30 to 59 minutes late it rises from 0.4% to 8.4%."
+done <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+make_window_quo <- function(x, low, high = Inf) {
+  new_quosure(
+    expr(x >= low & x <= high),
+    env(x = x, low = low, high = high)
+  )
+}
+
+q_mod <- make_window_quo(done$dep_delay, 15, 29)
+q_sev <- make_window_quo(done$dep_delay, 30, 59)
+q_rec <- make_window_quo(done$arr_delay, -Inf, 0)
+
+done |>
+  mutate(
+    mod_late = eval_tidy(q_mod),
+    mod_rec = eval_tidy(expr(!!q_mod & !!q_rec)),
+    sev_late = eval_tidy(q_sev),
+    sev_rec = eval_tidy(expr(!!q_sev & !!q_rec)),
+    dist_band = cut(
+      distance,
+      breaks = c(0, 500, 1000, 1500, 2000, Inf),
+      labels = c("Under 500", "500-999", "1,000-1,499", "1,500-1,999", "2,000+")
+    )
+  ) |>
+  summarize(
+    pct_mod = mean(mod_rec[mod_late]),
+    pct_sev = mean(sev_rec[sev_late]),
+    .by = dist_band
+  ) |>
+  pivot_longer(
+    c(pct_mod, pct_sev),
+    names_to = "delay_group",
+    values_to = "recovery_rate"
+  ) |>
+  ggplot(aes(x = dist_band, y = recovery_rate, color = delay_group, group = delay_group)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  scale_y_continuous(
+    limits = c(0, 0.36),
+    labels = scales::label_percent(accuracy = 1)
+  ) +
+  scale_color_discrete(
+    breaks = c("pct_mod", "pct_sev"),
+    labels = c("15–29 min late", "30–59 min late")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "In-Flight Delay Recovery by Route Distance from NYC",
+    subtitle = "Among flights leaving 15–29 minutes late, on-time arrival triples from 10.0% under 500 miles\nto 34.1% above 2,000 miles, vs 0.4% to 8.4% when 30–59 minutes late",
+    x = "Route distance (miles)",
+    y = "Flights arriving on time or early",
+    color = "Departure delay",
+    caption = "Source: nycflights13 package (n = 327,346 completed flights, 2013)"
+  )
+```
+
+###
+
+Starting the y-axis at `0%` shows how rarely a 30-to-59-minute departure delay is erased on regional hops (`0.4%`, just 22 of 5,636 flights under 500 miles) compared with one in three moderately delayed transcontinental flights (`34.1%`). Bundling each threshold inside its own quosure let one pipeline combine departure and arrival rules without renaming a single variable.
+
+### Exercise 11
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Plot in-flight delay recovery by route distance
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: evaluating-expressions-and-quosures-11
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Plot in-flight delay recovery by route distance In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c41e2b (HEAD -> main, origin/main) Plot in-flight delay recovery by route distance
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Recording a clean commit after finishing the first figure gives you a stable checkpoint before building data-mask and modelling wrappers in the next section.
+
+## Data masks and tidy evaluation
+
+A data mask puts a data frame's columns ahead of the caller's environment during lookup, which makes interactive code concise but creates subtle shadowing bugs inside functions. This topic explores `as_data_mask()`, `.data` and `.env` pronouns, and clean wrappers around `subset()` and `lm()`, uncovering Simpson's paradox in `palmerpenguins::penguins` bill dimensions.
+
+### Exercise 1
+
+Start a new chunk that sets `x <- 10` and `df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))` using **[tibble](https://tibble.tidyverse.org/)**. Build an explicit mask with `mask <- as_data_mask(df)`, evaluate `eval_tidy(expr(x * y), mask)`, then define `with2 <- function(data, expr) eval_tidy(enquo(expr), data)` and run `with2(df, x * y)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that sets x <- 10 and df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14)) using tibble. Build an explicit mask with mask <- as_data_mask(df), evaluate eval_tidy(expr(x * y), mask), then define with2 <- function(data, expr) eval_tidy(enquo(expr), data) and run with2(df, x * y). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-1-answer
+#| echo: true
+x <- 10
+df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))
+
+mask <- as_data_mask(df)
+eval_tidy(expr(x * y), mask)
+
+with2 <- function(data, expr) {
+  eval_tidy(enquo(expr), data)
+}
+with2(df, x * y)
+```
+
+###
+
+A data mask is an object built by `as_data_mask()` where evaluated code looks first for variable definitions before searching the environment. Because `df` has a column named `x` (`1:5`), both `eval_tidy(expr(x * y), mask)` and `with2(df, x * y)` return `6, 16, 30, 48, 70`, completely shadowing `x <- 10` in the environment.
+
+### Exercise 2
+
+Extend that chunk to disambiguate `x` with pronouns. Run `with2(df, .data$x * y)`, `with2(df, .env$x * y)`, and `tryCatch(with2(df, .data$z), error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-2
+#| echo: false
+learnr2::question(
+  "Extend that chunk to disambiguate x with pronouns. Run with2(df, .data$x * y), with2(df, .env$x * y), and tryCatch(with2(df, .data$z), error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-2-answer
+#| echo: true
+x <- 10
+df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))
+
+with2 <- function(data, expr) {
+  eval_tidy(enquo(expr), data)
+}
+
+with2(df, .data$x * y)
+with2(df, .env$x * y)
+tryCatch(with2(df, .data$z), error = conditionMessage)
+```
+
+###
+
+To resolve lookup ambiguity, the data mask provides two pronouns: `.data$x` always refers to `x` in the data mask, and `.env$x` always refers to `x` in the environment. Thus `.data$x * y` yields `6, 16, 30, 48, 70` while `.env$x * y` multiplies by `10` to yield `60, 80, 100, 120, 140`, and `.data$z` immediately throws ``Column `z` not found in `.data`.`` instead of returning `NULL`.
+
+### Exercise 3
+
+Replace the code in that chunk to build `subset2(data, rows)` and `transform2(.data, ...)`. In `subset2()`, capture `rows <- enquo(rows)`, evaluate `rows_val <- eval_tidy(rows, data)`, check `stopifnot(is.logical(rows_val))`, and return `data[rows_val & !is.na(rows_val), , drop = FALSE]`. In `transform2()`, capture `dots <- enquos(...)` and loop over `seq_along(dots)` assigning `.data[[name]] <- eval_tidy(dot, .data)`. Pipe `palmerpenguins::penguins` into `subset2(bill_length_mm >= 55)`, `transform2(bill_diff = bill_length_mm - bill_depth_mm, bill_ratio = round(bill_length_mm / bill_depth_mm, 2))`, `select(species, sex, bill_length_mm, bill_depth_mm, bill_diff, bill_ratio)`, and `arrange(desc(bill_length_mm))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build subset2(data, rows) and transform2(.data, ...). In subset2(), capture rows <- enquo(rows), evaluate rows_val <- eval_tidy(rows, data), check stopifnot(is.logical(rows_val)), and return data[rows_val & !is.na(rows_val), , drop = FALSE]. In transform2(), capture dots <- enquos(...) and loop over seq_along(dots) assigning .data[[name]] <- eval_tidy(dot, .data). Pipe palmerpenguins::penguins into subset2(bill_length_mm >= 55), transform2(bill_diff = bill_length_mm - bill_depth_mm, bill_ratio = round(bill_length_mm / bill_depth_mm, 2)), select(species, sex, bill_length_mm, bill_depth_mm, bill_diff, bill_ratio), and arrange(desc(bill_length_mm)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-3-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  stopifnot(is.logical(rows_val))
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+transform2 <- function(.data, ...) {
+  dots <- enquos(...)
+  for (i in seq_along(dots)) {
+    name <- names(dots)[[i]]
+    dot <- dots[[i]]
+    .data[[name]] <- eval_tidy(dot, .data)
+  }
+  .data
+}
+
+palmerpenguins::penguins |>
+  subset2(bill_length_mm >= 55) |>
+  transform2(
+    bill_diff = bill_length_mm - bill_depth_mm,
+    bill_ratio = round(bill_length_mm / bill_depth_mm, 2)
+  ) |>
+  select(species, sex, bill_length_mm, bill_depth_mm, bill_diff, bill_ratio) |>
+  arrange(desc(bill_length_mm))
+```
+
+###
+
+Naming the first argument of `transform2()` `.data` avoids collisions if a user creates a column named `data`, while the `for` loop lets later expressions see newly added columns. Only 5 penguins out of 344 have bills at least 55 mm long—three Gentoo males and two Chinstraps—topped by a Gentoo male at `59.6` mm long and `3.51` times as long as deep.
+
+### Exercise 4
+
+Replace the code in that chunk to expose the classic ambiguity bug when wrapping `subset2()`. Keep `subset2()`, set `x <- 10` and `df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))`, and write a naive wrapper `above_x_buggy <- function(data) subset2(data, y >= x)` intended to keep rows where `y` is at least the caller's `x` (`10`). Run `above_x_buggy(df)`, then also set `y <- 100` and `no_y <- tibble(x = 1:5)` and run `above_x_buggy(no_y)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to expose the classic ambiguity bug when wrapping subset2(). Keep subset2(), set x <- 10 and df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14)), and write a naive wrapper above_x_buggy <- function(data) subset2(data, y >= x) intended to keep rows where y is at least the caller's x (10). Run above_x_buggy(df), then also set y <- 100 and no_y <- tibble(x = 1:5) and run above_x_buggy(no_y). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-4-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  stopifnot(is.logical(rows_val))
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+above_x_buggy <- function(data) {
+  subset2(data, y >= x)
+}
+
+x <- 10
+df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))
+above_x_buggy(df)
+
+y <- 100
+no_y <- tibble(x = 1:5)
+above_x_buggy(no_y)
+```
+
+###
+
+Both failure modes arise because tidy evaluation looks in the data mask first and the environment second without warning when a symbol resolves in the wrong place. On `df`, the column `df$x` (`1:5`) shadows `x <- 10` and silently returns all 5 rows instead of the 3 rows with `y >= 10`, while on `no_y`, `y <- 100` leaks in from the environment and silently returns all 5 rows even though `no_y` has no `y` column at all.
+
+### Exercise 5
+
+Fix both bugs in that chunk by writing `threshold_var <- function(data, var, x)` that converts `var <- as_string(ensym(var))` and calls `subset2(data, .data[[var]] >= .env$x)`. Test `threshold_var(df, y, x)` and `tryCatch(threshold_var(no_y, y, x), error = conditionMessage)` on the same `x <- 10`, `y <- 100`, `df`, and `no_y`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-5
+#| echo: false
+learnr2::question(
+  "Fix both bugs in that chunk by writing threshold_var <- function(data, var, x) that converts var <- as_string(ensym(var)) and calls subset2(data, .data[[var]] >= .env$x). Test threshold_var(df, y, x) and tryCatch(threshold_var(no_y, y, x), error = conditionMessage) on the same x <- 10, y <- 100, df, and no_y. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-5-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  stopifnot(is.logical(rows_val))
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+threshold_var <- function(data, var, x) {
+  var <- as_string(ensym(var))
+  subset2(data, .data[[var]] >= .env$x)
+}
+
+x <- 10
+y <- 100
+df <- tibble(x = 1:5, y = c(6, 8, 10, 12, 14))
+no_y <- tibble(x = 1:5)
+
+threshold_var(df, y, x)
+tryCatch(threshold_var(no_y, y, x), error = conditionMessage)
+```
+
+###
+
+As a function author, it is your responsibility to eliminate ambiguity in expressions that you create by pairing `.data[[var]]` with `.env$x` (or `!!x`). Now `threshold_var(df, y, x)` ignores `df$x` and returns the exact 3 rows where `y` is `10`, `12`, and `14`, while `threshold_var(no_y, y, x)` catches the missing `y` column immediately.
+
+### Exercise 6
+
+Replace the code in that chunk to compare base NSE (`substitute()` + `eval()`) against tidy evaluation inside functionals like `lapply()`. Define `subset_base <- function(data, rows)` using `rows <- substitute(rows)` and `eval(rows, data, caller_env())`, alongside `subset2()`. Inside `local()`, set `cutoff <- 45`, split `palmerpenguins::penguins` by `species` into `species_dfs`, and print both `tryCatch(lapply(species_dfs, subset_base, bill_length_mm >= cutoff), error = conditionMessage)` and `map_int(lapply(species_dfs, subset2, bill_length_mm >= cutoff), nrow)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare base NSE (substitute() + eval()) against tidy evaluation inside functionals like lapply(). Define subset_base <- function(data, rows) using rows <- substitute(rows) and eval(rows, data, caller_env()), alongside subset2(). Inside local(), set cutoff <- 45, split palmerpenguins::penguins by species into species_dfs, and print both tryCatch(lapply(species_dfs, subset_base, bill_length_mm >= cutoff), error = conditionMessage) and map_int(lapply(species_dfs, subset2, bill_length_mm >= cutoff), nrow). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-6-answer
+#| echo: true
+subset_base <- function(data, rows) {
+  rows <- substitute(rows)
+  rows_val <- eval(rows, data, caller_env())
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+local({
+  cutoff <- 45
+  species_dfs <- split(palmerpenguins::penguins, palmerpenguins::penguins$species)
+  list(
+    base_err = tryCatch(
+      lapply(species_dfs, subset_base, bill_length_mm >= cutoff),
+      error = conditionMessage
+    ),
+    tidy_counts = map_int(lapply(species_dfs, subset2, bill_length_mm >= cutoff), nrow)
+  )
+})
+```
+
+###
+
+`subset_base()` always evaluates `rows` in `caller_env()`, which inside `lapply()` is `lapply()`'s internal frame rather than the `local()` environment where `cutoff` was defined. That is why `?subset` warns against programming with `base::subset()`, whereas `subset2()` captures a quosure bound to `local()` and counts `3` Adelie, `62` Chinstrap, and `101` Gentoo penguins with bills at least 45 mm long.
+
+### Exercise 7
+
+Replace the code in that chunk to wrap `lm()`, which captures its own call with `match.call()`. Filter `penguins_clean <- subset2(palmerpenguins::penguins, !is.na(bill_length_mm) & !is.na(bill_depth_mm))`. Compare `(function(formula, data) lm(formula, data))(bill_depth_mm ~ bill_length_mm, penguins_clean)$call` against `lm3 <- function(formula, data, env = caller_env())` built with `enexpr(formula)`, `enexpr(data)`, `lm_call <- expr(lm(!!formula, data = !!data))`, and `eval(lm_call, env)`. Fit `m_pooled <- lm3(bill_depth_mm ~ bill_length_mm, penguins_clean)` and print `m_pooled$call` and `round(coef(summary(m_pooled)), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to wrap lm(), which captures its own call with match.call(). Filter penguins_clean <- subset2(palmerpenguins::penguins, !is.na(bill_length_mm) & !is.na(bill_depth_mm)). Compare (function(formula, data) lm(formula, data))(bill_depth_mm ~ bill_length_mm, penguins_clean)$call against lm3 <- function(formula, data, env = caller_env()) built with enexpr(formula), enexpr(data), lm_call <- expr(lm(!!formula, data = !!data)), and eval(lm_call, env). Fit m_pooled <- lm3(bill_depth_mm ~ bill_length_mm, penguins_clean) and print m_pooled$call and round(coef(summary(m_pooled)), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-7-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+penguins_clean <- subset2(
+  palmerpenguins::penguins,
+  !is.na(bill_length_mm) & !is.na(bill_depth_mm)
+)
+
+lm2 <- function(formula, data) {
+  lm(formula, data)
+}
+lm2(bill_depth_mm ~ bill_length_mm, penguins_clean)$call
+
+lm3 <- function(formula, data, env = caller_env()) {
+  formula <- enexpr(formula)
+  data <- enexpr(data)
+  lm_call <- expr(lm(!!formula, data = !!data))
+  eval(lm_call, env)
+}
+
+m_pooled <- lm3(bill_depth_mm ~ bill_length_mm, penguins_clean)
+m_pooled$call
+round(coef(summary(m_pooled)), 3)
+```
+
+###
+
+A naive `lm2()` wrapper leaves `lm(formula = formula, data = data)` in the printed model summary, hiding which variables were actually modelled. Rebuilding the call with `enexpr()` and unquoting in `lm3()` preserves `lm(formula = bill_depth_mm ~ bill_length_mm, data = penguins_clean)` and estimates a pooled slope of `-0.085` mm of depth per mm of length (`SE = 0.019`), making longer bills appear shallower overall.
+
+### Exercise 8
+
+Extend that chunk with `resample_lm2(formula, data, env = caller_env())`, which resamples rows inside the wrapper while keeping `$call` readable. Define `resample <- function(df, n = nrow(df)) df[sample(nrow(df), n, replace = TRUE), , drop = FALSE]`, bind `resample_data` inside a child environment `lm_env <- env(env, resample_data = resample_data)`, and evaluate `expr(lm(!!enexpr(formula), data = resample_data))` in `lm_env`. Set `set.seed(1)`, fit `m_boot <- resample_lm2(bill_depth_mm ~ bill_length_mm, penguins_clean)`, and print `m_boot$call` and `round(coef(summary(m_boot)), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-8
+#| echo: false
+learnr2::question(
+  "Extend that chunk with resample_lm2(formula, data, env = caller_env()), which resamples rows inside the wrapper while keeping $call readable. Define resample <- function(df, n = nrow(df)) df[sample(nrow(df), n, replace = TRUE), , drop = FALSE], bind resample_data inside a child environment lm_env <- env(env, resample_data = resample_data), and evaluate expr(lm(!!enexpr(formula), data = resample_data)) in lm_env. Set set.seed(1), fit m_boot <- resample_lm2(bill_depth_mm ~ bill_length_mm, penguins_clean), and print m_boot$call and round(coef(summary(m_boot)), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-8-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+penguins_clean <- subset2(
+  palmerpenguins::penguins,
+  !is.na(bill_length_mm) & !is.na(bill_depth_mm)
+)
+
+resample <- function(df, n = nrow(df)) {
+  idx <- sample(nrow(df), n, replace = TRUE)
+  df[idx, , drop = FALSE]
+}
+
+resample_lm2 <- function(formula, data, env = caller_env()) {
+  formula <- enexpr(formula)
+  resample_data <- resample(data)
+  lm_env <- env(env, resample_data = resample_data)
+  lm_call <- expr(lm(!!formula, data = resample_data))
+  eval(lm_call, lm_env)
+}
+
+set.seed(1)
+m_boot <- resample_lm2(bill_depth_mm ~ bill_length_mm, penguins_clean)
+m_boot$call
+round(coef(summary(m_boot)), 3)
+```
+
+###
+
+Inlining `!!resample_data` directly into `lm()` would dump all 342 resampled rows into `$call`, whereas binding `resample_data` in a child environment of `caller_env()` keeps `$call` compact while still finding any caller variables in `formula`. With `set.seed(1)`, the bootstrap fit prints `lm(formula = bill_depth_mm ~ bill_length_mm, data = resample_data)` and confirms the negative pooled slope at `-0.077` (`SE = 0.019`).
+
+### Exercise 9
+
+Now test whether longer penguin bills are genuinely shallower within each species! Replace the bootstrap check in that chunk so `levels(penguins_clean$species)` pipes into `map()` where each species `sp` runs `sub <- subset2(penguins_clean, species == .env$sp)` and `fit <- lm3(bill_depth_mm ~ bill_length_mm, sub)`, returning a one-row tibble of `species = sp`, `n = nrow(sub)`, `mean_length = round(mean(sub$bill_length_mm), 1)`, `mean_depth = round(mean(sub$bill_depth_mm), 1)`, `slope = round(coefs["bill_length_mm", "Estimate"], 3)`, and `se = round(coefs["bill_length_mm", "Std. Error"], 3)` combined with `list_rbind()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-9
+#| echo: false
+learnr2::question(
+  "Now test whether longer penguin bills are genuinely shallower within each species! Replace the bootstrap check in that chunk so levels(penguins_clean$species) pipes into map() where each species sp runs sub <- subset2(penguins_clean, species == .env$sp) and fit <- lm3(bill_depth_mm ~ bill_length_mm, sub), returning a one-row tibble of species = sp, n = nrow(sub), mean_length = round(mean(sub$bill_length_mm), 1), mean_depth = round(mean(sub$bill_depth_mm), 1), slope = round(coefs[\"bill_length_mm\", \"Estimate\"], 3), and se = round(coefs[\"bill_length_mm\", \"Std. Error\"], 3) combined with list_rbind(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-9-answer
+#| echo: true
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+lm3 <- function(formula, data, env = caller_env()) {
+  formula <- enexpr(formula)
+  data <- enexpr(data)
+  lm_call <- expr(lm(!!formula, data = !!data))
+  eval(lm_call, env)
+}
+
+penguins_clean <- subset2(
+  palmerpenguins::penguins,
+  !is.na(bill_length_mm) & !is.na(bill_depth_mm)
+)
+
+levels(penguins_clean$species) |>
+  map(\(sp) {
+    sub <- subset2(penguins_clean, species == .env$sp)
+    fit <- lm3(bill_depth_mm ~ bill_length_mm, sub)
+    coefs <- summary(fit)$coefficients
+    tibble(
+      species = sp,
+      n = nrow(sub),
+      mean_length = round(mean(sub$bill_length_mm), 1),
+      mean_depth = round(mean(sub$bill_depth_mm), 1),
+      slope = round(coefs["bill_length_mm", "Estimate"], 3),
+      se = round(coefs["bill_length_mm", "Std. Error"], 3)
+    )
+  }) |>
+  list_rbind()
+```
+
+###
+
+Combining `.env$sp` inside `subset2()` with `lm3()` uncovers a textbook Simpson's paradox: every single species has a steep positive slope—`0.179` (`SE = 0.034`) for Adelie, `0.222` (`SE = 0.032`) for Chinstrap, and `0.205` (`SE = 0.022`) for Gentoo—even though the pooled slope was `-0.085`. Because Gentoo bills average `47.5` mm long yet only `15.0` mm deep compared with `18.3` mm in Adelie and `18.4` mm in Chinstrap, pooling the three species tilts the overall line downward.
+
+### Exercise 10
+
+Replace the table output in that chunk with a scatterplot of `bill_depth_mm` against `bill_length_mm` in `penguins_clean`. Draw points and species-level linear fits colored by `species` using `geom_point()` and `geom_smooth(aes(color = species), method = "lm", formula = y ~ x, se = FALSE)`, plus a dashed black pooled fit across all rows with `geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "black", linetype = "dashed")`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-10
+#| echo: false
+learnr2::question(
+  "Replace the table output in that chunk with a scatterplot of bill_depth_mm against bill_length_mm in penguins_clean. Draw points and species-level linear fits colored by species using geom_point() and geom_smooth(aes(color = species), method = \"lm\", formula = y ~ x, se = FALSE), plus a dashed black pooled fit across all rows with geom_smooth(method = \"lm\", formula = y ~ x, se = FALSE, color = \"black\", linetype = \"dashed\"). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-10-answer
+#| echo: true
+#| fig-alt: "Scatterplot of penguin bill depth against bill length colored by species, showing three upward-sloping regression lines for Adelie, Chinstrap, and Gentoo alongside one downward-sloping dashed black regression line across all 342 penguins."
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+penguins_clean <- subset2(
+  palmerpenguins::penguins,
+  !is.na(bill_length_mm) & !is.na(bill_depth_mm)
+)
+
+penguins_clean |>
+  ggplot(aes(x = bill_length_mm, y = bill_depth_mm)) +
+  geom_point(aes(color = species)) +
+  geom_smooth(aes(color = species), method = "lm", formula = y ~ x, se = FALSE) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "black",
+    linetype = "dashed"
+  )
+```
+
+###
+
+Placing both models on the same canvas shows why the pooled line slopes downward: it connects the upper-left Adelie cluster to the lower-right Gentoo cluster rather than tracking growth within any species. Raw column names like `bill_length_mm` and an unlabeled dashed line still leave the plot unfinished.
+
+### Exercise 11
+
+Improve the plot so `analysis.qmd` now holds just setup plus your two finished plots. Format both axes with `scales::label_number(suffix = " mm")`, label the dashed pooled line directly on the plot or via `linetype` legend, and add `theme_minimal()`, a title, human-readable axis and legend titles, a takeaway subtitle citing the `-0.085` pooled slope versus the `0.179` to `0.222` within-species slopes, and a source caption stating `n = 342`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-11
+#| echo: false
+learnr2::question(
+  "Improve the plot so analysis.qmd now holds just setup plus your two finished plots. Format both axes with scales::label_number(suffix = \" mm\"), label the dashed pooled line directly on the plot or via linetype legend, and add theme_minimal(), a title, human-readable axis and legend titles, a takeaway subtitle citing the -0.085 pooled slope versus the 0.179 to 0.222 within-species slopes, and a source caption stating n = 342. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: data-masks-and-tidy-evaluation-11-answer
+#| echo: true
+#| fig-alt: "Polished scatterplot of bill depth versus bill length for 342 Palmer Archipelago penguins across Adelie, Chinstrap, and Gentoo species. Within each species bill depth increases by 0.179 to 0.222 mm per mm of length, whereas a dashed pooled OLS line slopes downward at -0.085 mm per mm because Gentoo bills are long but shallow."
+subset2 <- function(data, rows) {
+  rows <- enquo(rows)
+  rows_val <- eval_tidy(rows, data)
+  data[rows_val & !is.na(rows_val), , drop = FALSE]
+}
+
+penguins_clean <- subset2(
+  palmerpenguins::penguins,
+  !is.na(bill_length_mm) & !is.na(bill_depth_mm)
+)
+
+penguins_clean |>
+  ggplot(aes(x = bill_length_mm, y = bill_depth_mm)) +
+  geom_point(aes(color = species), alpha = 0.75, size = 2) +
+  geom_smooth(
+    aes(color = species),
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    linewidth = 0.9
+  ) +
+  geom_smooth(
+    aes(linetype = "Pooled across all penguins"),
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey20",
+    linewidth = 0.8
+  ) +
+  scale_x_continuous(labels = scales::label_number(suffix = " mm")) +
+  scale_y_continuous(labels = scales::label_number(suffix = " mm")) +
+  scale_linetype_manual(values = c("Pooled across all penguins" = "dashed")) +
+  theme_minimal() +
+  labs(
+    title = "Bill Depth by Bill Length Across Palmer Penguin Species",
+    subtitle = "Pooling all penguins yields a -0.085 slope, hiding positive slopes of 0.179 to 0.222\nwithin Adelie, Gentoo, and Chinstrap",
+    x = "Bill length",
+    y = "Bill depth",
+    color = "Species",
+    linetype = NULL,
+    caption = "Source: palmerpenguins package, Gorman, Williams, and Fraser (2014), n = 342 (2 missing excluded)"
+  )
+```
+
+###
+
+Dropping `" (mm)"` from the axis titles keeps the units unrepeated once `scales::label_number(suffix = " mm")` puts `mm` directly on the tick labels, while mapping `linetype` identifies the dashed pooled regression in the legend. Safe tidy-evaluation wrappers let us subset each species with `.env$sp` and fit `lm3()` models with intact calls across all 342 penguins.
+
+## Summary
+
+This tutorial covered [Chapter 20: Evaluation](https://adv-r.hadley.nz/evaluation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how `eval()` executes expressions in custom environments, how quosures and data masks in **rlang** power tidy evaluation across **dplyr**, and how pronouns and call reconstruction avoid variable-shadowing bugs when wrapping functions like `subset()` and `lm()`.
+
+For modern tidyverse patterns such as embracing (`{{ var }}`) alongside `.data` and `.env` pronouns, read **rlang**'s guide to [Data mask programming patterns](https://rlang.r-lib.org/reference/topic-data-mask-programming.html) and **dplyr**'s vignette [Programming with dplyr](https://dplyr.tidyverse.org/articles/programming.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/evaluation/blob/main/analysis.qmd
+```
+
+###
+
+Whenever you wrap a tidy-evaluation function in your own code, guard every column name you write yourself with `.data` and every caller value with `.env` or `!!`. Leaving user-supplied expressions unprefixed lets callers mingle columns and environment values as expected.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/evaluation/
+```
+
+###
+
+Unlike `subset()` in base R, tidy-evaluation verbs like `dplyr::filter()` capture quosures and can even translate R expressions into SQL for database backends—the topic of the next chapter on translating R code.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "evaluation")
+```

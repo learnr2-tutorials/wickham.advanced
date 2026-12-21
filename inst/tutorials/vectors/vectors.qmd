@@ -1,0 +1,1122 @@
+---
+title: "Vectors"
+subtitle: "Atomic types, attributes, and S3 vectors that shift evening New York flights onto tomorrow's date, and lists and tibbles that unpack Star Wars films and starships."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 3
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+knitr::opts_chunk$set(out.width = "90%")
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 3: Vectors](https://adv-r.hadley.nz/vectors-chap.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how atomic vectors, attributes, and S3 atomic vectors work under the hood, and how lists, matrices, data frames, and tibbles build rectangular and hierarchical data structures on top of them.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `vectors`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Vectors"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named vectors. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Vectors\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Vectors come in two flavors: atomic vectors and lists. For atomic vectors, all elements must have the same type, whereas for lists, elements can have different types.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads the **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads the tidyverse, nycflights13, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+```
+
+###
+
+Every vector can have *attributes*, which you can think of as a named list of arbitrary metadata. Two attributes are particularly important: the *dimension* attribute turns vectors into matrices and arrays, and the *class* attribute powers the S3 object system.
+
+## Atomic and S3 atomic vectors
+
+There are four primary types of atomic vectors: logical, integer, double, and character. Attaching attributes such as dimensions or a class builds matrices, factors, dates, date-times, and durations directly on top of those base types, which we will inspect on the 336,776 departures in `flights`.
+
+### Exercise 1
+
+Add a chunk that summarizes all 19 columns of `flights` in a three-column table showing each column's name, its underlying base type from `typeof()`, and its `class()` (joining multiple class names with `"/"`), printing all 19 rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-1
+#| echo: false
+learnr2::question(
+  "Add a chunk that summarizes all 19 columns of flights in a three-column table showing each column's name, its underlying base type from typeof(), and its class() (joining multiple class names with \"/\"), printing all 19 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-1-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = map_chr(flights, typeof),
+  class = map_chr(flights, \(x) str_flatten(class(x), "/"))
+) |>
+  print(n = 19)
+```
+
+###
+
+Collectively, integer and double vectors are known as numeric vectors, while complex and raw are two rare atomic types seldom needed in data analysis. Eighteen of the 19 columns in `flights` are plain integer, double, or character vectors, and only `time_hour` pairs a `"double"` base type with the S3 class `"POSIXct/POSIXt"`.
+
+### Exercise 2
+
+Replace the code in that chunk so that it summarizes only the columns of `flights` that have at least one missing value, reporting each column's name, its `typeof()`, the count of missing values, and the proportion missing, ordered from most to fewest missing values. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it summarizes only the columns of flights that have at least one missing value, reporting each column's name, its typeof(), the count of missing values, and the proportion missing, ordered from most to fewest missing values. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-2-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = map_chr(flights, typeof),
+  n_missing = map_int(flights, \(x) sum(is.na(x))),
+  prop_missing = map_dbl(flights, \(x) mean(is.na(x)))
+) |>
+  filter(n_missing > 0) |>
+  arrange(desc(n_missing))
+```
+
+###
+
+Missing values tend to be infectious, so test for missingness with `is.na()` rather than `== NA`, and rely on automatic logical-to-numeric coercion (`TRUE` becomes 1 and `FALSE` becomes 0) inside `sum()` and `mean()`. In `flights`, `dep_time` is missing for 8,255 cancelled departures (2.45%), while `arr_delay` and `air_time` are missing for 9,430 flights (2.80%) because 1,175 more flights took off and were diverted.
+
+### Exercise 3
+
+Replace the code in that chunk with a table displaying `typeof()` for the four typed missing-value constants (`NA`, `NA_integer_`, `NA_real_`, and `NA_character_`) alongside three `c()` calls that combine adjacent atomic types: `c(FALSE, 1L)`, `c(1L, 2.5)`, and `c(2.5, "JFK")`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a table displaying typeof() for the four typed missing-value constants (NA, NA_integer_, NA_real_, and NA_character_) alongside three c() calls that combine adjacent atomic types: c(FALSE, 1L), c(1L, 2.5), and c(2.5, \"JFK\"). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-3-answer
+#| echo: true
+examples <- list(
+  "NA" = NA,
+  "NA_integer_" = NA_integer_,
+  "NA_real_" = NA_real_,
+  "NA_character_" = NA_character_,
+  "c(FALSE, 1L)" = c(FALSE, 1L),
+  "c(1L, 2.5)" = c(1L, 2.5),
+  'c(2.5, "JFK")' = c(2.5, "JFK")
+)
+
+tibble(
+  example = names(examples),
+  type = map_chr(examples, typeof)
+)
+```
+
+###
+
+For atomic vectors, type is a property of the entire vector: combining different types with `c()` coerces every element in the fixed order character ← double ← integer ← logical. Technically there are four primary missing values, and plain `NA` has type `"logical"` so `c()` can coerce it upward into any integer, double, or character vector without promoting that vector's type.
+
+### Exercise 4
+
+Replace the code in that chunk so that it creates a named integer vector of flight counts for the three New York `origin` airports (`EWR`, `JFK`, `LGA`), attaches a custom attribute `source = "FAA 2013"` with `structure()`, and prints `attributes()` on the full vector and on its first element. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it creates a named integer vector of flight counts for the three New York origin airports (EWR, JFK, LGA), attaches a custom attribute source = \"FAA 2013\" with structure(), and prints attributes() on the full vector and on its first element. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-4-answer
+#| echo: true
+origin_counts <- flights |>
+  count(origin) |>
+  pull(n, name = origin) |>
+  structure(source = "FAA 2013")
+
+list(
+  full = attributes(origin_counts),
+  subset = attributes(origin_counts[1])
+)
+```
+
+###
+
+Attributes should generally be thought of as ephemeral because most operations strip custom metadata, preserving only `names` and `dim`. Subsetting the first element keeps `"EWR"` (120,835 flights) in `names`, while the `"FAA 2013"` `source` attribute disappears.
+
+### Exercise 5
+
+Replace the code in that chunk so that it counts `flights` by `month` and `origin`, arranges those 36 counts into a 3-by-12 matrix with airport row names (`EWR`, `JFK`, `LGA`) and abbreviated month column names (`month.abb`), and prints the matrix along with its `typeof()` and `attributes()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it counts flights by month and origin, arranges those 36 counts into a 3-by-12 matrix with airport row names (EWR, JFK, LGA) and abbreviated month column names (month.abb), and prints the matrix along with its typeof() and attributes(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-5-answer
+#| echo: true
+origin_matrix <- flights |>
+  count(month, origin) |>
+  pull(n) |>
+  matrix(
+    nrow = 3,
+    ncol = 12,
+    dimnames = list(c("EWR", "JFK", "LGA"), month.abb)
+  )
+
+origin_matrix
+typeof(origin_matrix)
+attributes(origin_matrix)
+```
+
+###
+
+Adding a `dim` attribute to an atomic vector lets it behave like a 2-dimensional *matrix* or multi-dimensional *array* without changing its underlying vector storage. Even reshaped into a 3-by-12 grid peaking at 10,592 May flights out of Newark (`EWR`) and bottoming out at 7,423 February flights out of LaGuardia (`LGA`), `origin_matrix` still has `typeof()` equal to `"integer"`.
+
+### Exercise 6
+
+Replace the code in that chunk so that it converts `flights$carrier` to a factor, prints `typeof()` and `attributes()` of that factor, and builds a 5-row table comparing the first five flights' character `carrier`, factor `carrier`, `as.numeric()` of the factor, and the first five elements of combining that factor slice with `"UNKNOWN"` via `c()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it converts flights$carrier to a factor, prints typeof() and attributes() of that factor, and builds a 5-row table comparing the first five flights' character carrier, factor carrier, as.numeric() of the factor, and the first five elements of combining that factor slice with \"UNKNOWN\" via c(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-6-answer
+#| echo: true
+carrier_fct <- factor(flights$carrier)
+typeof(carrier_fct)
+attributes(carrier_fct)
+
+tibble(
+  carrier_chr = flights$carrier[1:5],
+  carrier_fct = carrier_fct[1:5],
+  as_numeric = as.numeric(carrier_fct[1:5]),
+  combined_chr = c(carrier_fct[1:5], "UNKNOWN")[1:5]
+)
+```
+
+###
+
+Factors are built on top of an integer vector with two attributes: `class` set to `"factor"` and `levels` defining the 16 allowed carrier codes in alphabetical order. Because `"UA"` is the 12th level and `"AA"` is the 2nd, calling `as.numeric()` or combining the factor with `"UNKNOWN"` via `c()` exposes those underlying integers (`12` and `2`, coerced to `"12"` and `"2"`), so convert factors explicitly with `as.character()` when you need string behavior.
+
+### Exercise 7
+
+Replace the code in that chunk so that it inspects the first timestamp in `flights$time_hour` and its conversion via `as.Date(..., tz = "America/New_York")`, printing each object's value, `typeof()`, `attributes()`, and `unclass()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it inspects the first timestamp in flights$time_hour and its conversion via as.Date(..., tz = \"America/New_York\"), printing each object's value, typeof(), attributes(), and unclass(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-7-answer
+#| echo: true
+first_dt <- flights$time_hour[1]
+first_date <- as.Date(first_dt, tz = "America/New_York")
+
+list(
+  posixct = list(
+    value = first_dt,
+    type = typeof(first_dt),
+    attrs = attributes(first_dt),
+    unclassed = unclass(first_dt)
+  ),
+  date = list(
+    value = first_date,
+    type = typeof(first_date),
+    attrs = attributes(first_date),
+    unclassed = unclass(first_date)
+  )
+)
+```
+
+###
+
+Both `Date` and `POSIXct` vectors are built on top of `"double"` vectors counting from the Unix Epoch (`1970-01-01`), with `Date` recording days and `POSIXct` recording seconds alongside a `tzone` attribute that controls formatting. Stripping the class with `unclass()` reveals `1,357,034,400` seconds since 1970 UTC for `2013-01-01 05:00:00` EST and `15,706` days for `2013-01-01`.
+
+### Exercise 8
+
+Base R's `as.Date()` method for `POSIXct` defaults to `tz = "UTC"`, ignoring the `tzone` attribute on `time_hour`. Replace the code in that chunk so that it subtracts `as.Date(time_hour, tz = "America/New_York")` from `as.Date(time_hour)` across all rows of `flights`, prints `typeof()` and `attributes()` of that difference vector, and counts flights by that day shift and the calendar year of `as.Date(time_hour)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-8
+#| echo: false
+learnr2::question(
+  "Base R's as.Date() method for POSIXct defaults to tz = \"UTC\", ignoring the tzone attribute on time_hour. Replace the code in that chunk so that it subtracts as.Date(time_hour, tz = \"America/New_York\") from as.Date(time_hour) across all rows of flights, prints typeof() and attributes() of that difference vector, and counts flights by that day shift and the calendar year of as.Date(time_hour). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-8-answer
+#| echo: true
+day_shift <- as.Date(flights$time_hour) -
+  as.Date(flights$time_hour, tz = "America/New_York")
+
+typeof(day_shift)
+attributes(day_shift)
+
+flights |>
+  mutate(
+    utc_date = as.Date(time_hour),
+    day_shift = utc_date - as.Date(time_hour, tz = "America/New_York")
+  ) |>
+  count(day_shift, utc_year = year(utc_date))
+```
+
+###
+
+Durations between pairs of dates or date-times are stored in `difftime` vectors, which are built on top of doubles with a `units` attribute (`"days"` here) that governs how the number is interpreted. Because `as.Date()` defaults to UTC, subtracting the local New York date yields a `1`-day shift for 38,444 evening flights (11.4% of `flights`), even pushing 88 New Year's Eve departures into 2014.
+
+### Exercise 9
+
+Replace the code in that chunk so that it joins `flights` to `airlines` and summarizes, for each `carrier` and airline `name`, the total number of flights, the count shifted onto the next calendar day by bare `as.Date(time_hour)`, and the proportion shifted, sorted from highest to lowest proportion across all 16 airlines. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it joins flights to airlines and summarizes, for each carrier and airline name, the total number of flights, the count shifted onto the next calendar day by bare as.Date(time_hour), and the proportion shifted, sorted from highest to lowest proportion across all 16 airlines. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-9-answer
+#| echo: true
+flights |>
+  left_join(airlines, by = "carrier") |>
+  mutate(
+    day_shift = as.Date(time_hour) - as.Date(time_hour, tz = "America/New_York")
+  ) |>
+  summarize(
+    flights = n(),
+    shifted = sum(day_shift > 0),
+    prop_shifted = mean(day_shift > 0),
+    .by = c(carrier, name)
+  ) |>
+  arrange(desc(prop_shifted)) |>
+  print(n = 16)
+```
+
+###
+
+Because New York sits four to five hours behind UTC, every departure scheduled at 8 p.m. or later (plus 7 p.m. flights during standard time) crosses midnight in UTC and lands on tomorrow's date. JetBlue Airways (`B6`), which runs heavy evening and late-night banks out of JFK, has 20.3% of its 54,635 flights misdated, compared with 4.89% for American Airlines (`AA`) and 0% for four daytime-only carriers.
+
+### Exercise 10
+
+Replace the code in that chunk with a horizontal bar chart showing the proportion of flights shifted to the next calendar day on the x-axis against the two-letter `carrier` code on the y-axis for all 16 airlines. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a horizontal bar chart showing the proportion of flights shifted to the next calendar day on the x-axis against the two-letter carrier code on the y-axis for all 16 airlines. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-10-answer
+#| echo: true
+#| fig-alt: "Horizontal bar chart of prop_shifted from 0.00 to 0.20 against two-letter carrier codes ordered alphabetically from 9E at the bottom to YV at the top. B6 has the longest bar just above 0.20, EV, FL, and 9E sit between 0.13 and 0.15, and AS, F9, HA, and OO have zero-length bars."
+flights |>
+  mutate(
+    day_shift = as.Date(time_hour) - as.Date(time_hour, tz = "America/New_York")
+  ) |>
+  summarize(
+    prop_shifted = mean(day_shift > 0),
+    .by = carrier
+  ) |>
+  ggplot(aes(x = prop_shifted, y = carrier)) +
+  geom_col()
+```
+
+###
+
+When **[ggplot2](https://ggplot2.tidyverse.org/)** maps a character vector like `carrier` to a discrete axis, it converts the strings to a factor with alphabetical `levels`, scrambling bar lengths from `9E` at the bottom to `YV` at the top. The **[forcats](https://forcats.tidyverse.org/)** package in the **tidyverse** modifies factor `levels` attributes so categorical axes sort by a meaningful quantity instead of alphabetical codes.
+
+### Exercise 11
+
+Improve the plot. Replace the two-letter carrier codes with cleaned airline names from `airlines` (removing trailing `" Inc."`, `" Co."`, and `" Corporation"`), and order the airlines so the highest proportion sits at the top. Format the x-axis as percentages, give the plot a minimal theme, and add a title, a subtitle stating the main takeaway, clear axis labels, and a caption naming the source. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Replace the two-letter carrier codes with cleaned airline names from airlines (removing trailing \" Inc.\", \" Co.\", and \" Corporation\"), and order the airlines so the highest proportion sits at the top. Format the x-axis as percentages, give the plot a minimal theme, and add a title, a subtitle stating the main takeaway, clear axis labels, and a caption naming the source. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-11-answer
+#| echo: true
+#| fig-alt: "Horizontal bar chart of the percentage of 2013 New York City flights shifted to the next calendar day by bare as.Date(time_hour), across all 16 airlines ordered from highest to lowest. JetBlue Airways leads at 20.3%, followed by ExpressJet Airlines at 14.7% and AirTran Airways at 14.0%, down to 0% for SkyWest, Hawaiian, Frontier, and Alaska Airlines."
+flights |>
+  left_join(airlines, by = "carrier") |>
+  mutate(
+    airline = str_remove(name, " (Inc\\.|Co\\.|Corporation)$"),
+    day_shift = as.Date(time_hour) - as.Date(time_hour, tz = "America/New_York")
+  ) |>
+  summarize(
+    prop_shifted = mean(day_shift > 0),
+    .by = airline
+  ) |>
+  mutate(airline = fct_reorder(airline, prop_shifted)) |>
+  ggplot(aes(x = prop_shifted, y = airline)) +
+  geom_col() +
+  scale_x_continuous(labels = scales::label_percent()) +
+  theme_minimal() +
+  labs(
+    title = "NYC Flights Shifted to Tomorrow by UTC Date Coercion",
+    subtitle = "Default as.Date(time_hour) ignores New York's time zone,\nmisdating 20% of JetBlue's evening-heavy schedule",
+    x = "Flights shifted to next calendar day",
+    y = NULL,
+    caption = "Source: nycflights13 package, Bureau of Transportation Statistics, 2013"
+  )
+```
+
+###
+
+A `POSIXct` vector's `tzone` attribute governs how timestamps print, yet base R's `as.Date()` overrides it with `"UTC"` unless you supply `tz` explicitly. The **[lubridate](https://lubridate.tidyverse.org/)** and **[scales](https://scales.r-lib.org/)** packages work with S3 vector attributes directly, keeping local calendar dates intact and formatting proportions as readable percentages from 0% to 20%.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Analyze atomic and S3 vectors on flights
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: atomic-and-s3-atomic-vectors-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Analyze atomic and S3 vectors on flights In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+a4f8c12 (HEAD -> main, origin/main) Analyze atomic and S3 vectors on flights
+7b2d9e0 Load tidyverse, nycflights13, and lobstr
+1e9c3a4 Initial commit
+```
+
+###
+
+Having a `class` attribute turns an atomic vector into an S3 object, so generic functions like `print()` and `summary()` dispatch to class-specific methods instead of treating factors as raw integers or timestamps as raw seconds. Every S3 atomic vector still rests on one of the four primary base types, which is why stripping or ignoring an attribute exposes the integer or double vector underneath.
+
+## Lists, data frames, and tibbles
+
+Lists are a step up in complexity from atomic vectors because each element is a reference to any R object, including another list. Data frames and **[tibble](https://tibble.tidyverse.org/)** objects are S3 vectors built on top of named lists of equal-length columns, a structure that lets **[dplyr](https://dplyr.tidyverse.org/)**'s `starwars` dataset keep scalar traits alongside list-columns of films, vehicles, and starships.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd` that reports `typeof(starwars)`, `class(starwars)`, the byte size (`as.numeric(lobstr::obj_size(...))`) of `starwars` alone, the byte size of `list(starwars, starwars, starwars)`, and the byte difference between the two. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd that reports typeof(starwars), class(starwars), the byte size (as.numeric(lobstr::obj_size(...))) of starwars alone, the byte size of list(starwars, starwars, starwars), and the byte difference between the two. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-1-answer
+#| echo: true
+size_one <- as.numeric(lobstr::obj_size(starwars))
+size_three <- as.numeric(lobstr::obj_size(list(starwars, starwars, starwars)))
+
+tibble(
+  type = typeof(starwars),
+  classes = str_flatten(class(starwars), "/"),
+  bytes_one = size_one,
+  bytes_three_in_list = size_three,
+  extra_bytes = size_three - size_one
+)
+```
+
+###
+
+Because the elements of a list are references, creating a list does not copy the components into the list, making the total size much smaller than you might expect. Under the hood, `starwars` has `typeof()` equal to `"list"` (42,288 bytes), and storing three references to it inside `list()` adds just 80 bytes for the outer 3-element list container.
+
+### Exercise 2
+
+Replace the code in that chunk so that it compares `str()` when `list("Luke", "Leia")` and `c("X-wing", "Tantive IV")` are combined with `list()` versus `c()`, and also reshapes `list(1:3, "Naboo", TRUE, 2.5)` into a 2-by-2 list-matrix by assigning `dim()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it compares str() when list(\"Luke\", \"Leia\") and c(\"X-wing\", \"Tantive IV\") are combined with list() versus c(), and also reshapes list(1:3, \"Naboo\", TRUE, 2.5) into a 2-by-2 list-matrix by assigning dim(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-2-answer
+#| echo: true
+str(list(list("Luke", "Leia"), c("X-wing", "Tantive IV")))
+str(c(list("Luke", "Leia"), c("X-wing", "Tantive IV")))
+
+grid <- list(1:3, "Naboo", TRUE, 2.5)
+dim(grid) <- c(2, 2)
+grid
+```
+
+###
+
+Lists are sometimes called *recursive* vectors because a list can contain other lists: `list()` keeps that hierarchy as a list of length 2, whereas `c()` coerces the atomic vector to a list and flattens both into a list of length 4. Just as `dim` turns an atomic vector into a matrix, setting `dim(grid) <- c(2, 2)` creates a 2-by-2 list-matrix that arranges arbitrary objects on a grid.
+
+### Exercise 3
+
+Replace the code in that chunk so that it compares column-name handling on `` data.frame(`1st film` = "A New Hope") `` versus `` tibble(`1st film` = "A New Hope") ``, and compares recycling a length-2 vector into 4 rows in `data.frame(id = 1:4, side = c("Light", "Dark"))` versus `tibble(id = 1:4, side = c("Light", "Dark"))` (using `tryCatch(..., error = print)` so the tibble error prints without halting the render). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it compares column-name handling on data.frame(`1st film` = \"A New Hope\") versus tibble(`1st film` = \"A New Hope\"), and compares recycling a length-2 vector into 4 rows in data.frame(id = 1:4, side = c(\"Light\", \"Dark\")) versus tibble(id = 1:4, side = c(\"Light\", \"Dark\")) (using tryCatch(..., error = print) so the tibble error prints without halting the render). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-3-answer
+#| echo: true
+names(data.frame(`1st film` = "A New Hope"))
+names(tibble(`1st film` = "A New Hope"))
+
+data.frame(id = 1:4, side = c("Light", "Dark"))
+tryCatch(
+  tibble(id = 1:4, side = c("Light", "Dark")),
+  error = print
+)
+```
+
+###
+
+Tibbles are *lazy and surly*: they do less and complain more, preserving `"1st film"` verbatim instead of rewriting it as `"X1st.film"` like `data.frame()`. While `data.frame()` silently recycles any column whose length divides the longest column (`4` is twice `2`), `tibble()` recycles only vectors of length 1 and stops with an incompatible-size error for length 2.
+
+### Exercise 4
+
+Take the first five rows of `name`, `height`, `mass`, and `homeworld` from `starwars` as both a tibble (`sw_tbl`) and a base data frame (`sw_df = as.data.frame(sw_tbl)`). Replace the code in that chunk so that it compares `class()` for `sw_df[, "mass"]`, `sw_df[, "mass", drop = FALSE]`, and `sw_tbl[, "mass"]`, and then compares partial matching `sw_df$ho` against `sw_tbl$ho`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-4
+#| echo: false
+learnr2::question(
+  "Take the first five rows of name, height, mass, and homeworld from starwars as both a tibble (sw_tbl) and a base data frame (sw_df = as.data.frame(sw_tbl)). Replace the code in that chunk so that it compares class() for sw_df[, \"mass\"], sw_df[, \"mass\", drop = FALSE], and sw_tbl[, \"mass\"], and then compares partial matching sw_df$ho against sw_tbl$ho. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-4-answer
+#| echo: true
+sw_tbl <- starwars |>
+  select(name, height, mass, homeworld) |>
+  slice(1:5)
+sw_df <- as.data.frame(sw_tbl)
+
+list(
+  df_single_col = class(sw_df[, "mass"]),
+  df_drop_false = class(sw_df[, "mass", drop = FALSE]),
+  tbl_single_col = class(sw_tbl[, "mass"]),
+  df_partial_dollar = sw_df$ho,
+  tbl_partial_dollar = sw_tbl$ho
+)
+```
+
+###
+
+Data frames have two bug-prone subsetting defaults: `sw_df[, "mass"]` drops to a `"numeric"` vector unless you remember `drop = FALSE`, and `sw_df$ho` silently partial-matches `homeworld` (`"Tatooine"`, `"Naboo"`, `"Alderaan"`). Tibbles always return a tibble from `[` and refuse partial matching on `$`, returning `NULL` with a warning instead, while `[["mass"]]` extracts one column vector cleanly from both.
+
+### Exercise 5
+
+Replace the code in that chunk so that it builds a table comparing `typeof()` and `length()` across `NULL`, `c()`, `NA_character_`, and `starwars$starships[[2]]` (C-3PO's starships entry), and also catches the error from `structure(NULL, note = "empty")` with `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it builds a table comparing typeof() and length() across NULL, c(), NA_character_, and starwars$starships[[2]] (C-3PO's starships entry), and also catches the error from structure(NULL, note = \"empty\") with tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-5-answer
+#| echo: true
+tibble(
+  object = c("NULL", "c()", "NA_character_", "starwars$starships[[2]]"),
+  type = c(
+    typeof(NULL),
+    typeof(c()),
+    typeof(NA_character_),
+    typeof(starwars$starships[[2]])
+  ),
+  len = c(
+    length(NULL),
+    length(c()),
+    length(NA_character_),
+    length(starwars$starships[[2]])
+  )
+)
+
+tryCatch(structure(NULL, note = "empty"), error = conditionMessage)
+```
+
+###
+
+`NULL` has its own unique type (`"NULL"`), always has length 0, and cannot have any attributes, representing an absent vector (as returned by empty `c()`), whereas `NA_character_` is a character vector of length 1 representing an absent element. In `starwars`, C-3PO's `starships[[2]]` is neither `NULL` nor `NA`, but `character(0)`, a zero-length character vector recording zero starships.
+
+### Exercise 6
+
+Replace the code in that chunk so that it prints `starwars` and then summarizes every list-column in `starwars`, reporting each column's name, its `length()`, the length of `unlist()` on that column, and the count of distinct strings inside `unlist()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it prints starwars and then summarizes every list-column in starwars, reporting each column's name, its length(), the length of unlist() on that column, and the count of distinct strings inside unlist(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-6-answer
+#| echo: true
+starwars
+
+starwars |>
+  select(where(is.list)) |>
+  imap(\(col, nm) tibble(
+    column = nm,
+    list_length = length(col),
+    unlisted_length = length(unlist(col)),
+    n_unique = n_distinct(unlist(col))
+  )) |>
+  list_rbind()
+```
+
+###
+
+Since a data frame or tibble is a list of equal-length vectors, `films`, `vehicles`, and `starships` each have length 87 (one list element per character), keeping related sets of strings together in a row. Flattening with `unlist()` drops every zero-length `character(0)` vector automatically, collapsing `starships` from 87 list elements to 31 character-starship pairs across 15 unique starships (and 173 appearances across 7 films).
+
+### Exercise 7
+
+What happens if you measure a list-column inside a tibble transformation with `length(films)` instead of element-wise `lengths(films)`? Replace the code in that chunk so that it computes `wrong_films = length(films)` alongside element-wise counts of `films`, `vehicles`, and `starships` (`lengths()`), displaying those four counts with `name` for the first 10 characters. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-7
+#| echo: false
+learnr2::question(
+  "What happens if you measure a list-column inside a tibble transformation with length(films) instead of element-wise lengths(films)? Replace the code in that chunk so that it computes wrong_films = length(films) alongside element-wise counts of films, vehicles, and starships (lengths()), displaying those four counts with name for the first 10 characters. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-7-answer
+#| echo: true
+starwars |>
+  mutate(
+    wrong_films = length(films),
+    n_films = lengths(films),
+    n_vehicles = lengths(vehicles),
+    n_starships = lengths(starships)
+  ) |>
+  select(name, wrong_films, n_films, n_vehicles, n_starships)
+```
+
+###
+
+Because `films` is an 87-element list, `length(films)` returns the single integer `87`, and tibble's length-1 recycling rule silently gives Luke Skywalker, C-3PO, and every other character 87 films. Measuring each element's vector with `lengths()` reveals the real counts: R2-D2 appears in 7 films with 0 craft, Luke Skywalker in 5 films with 2 vehicles and 2 starships, and Obi-Wan Kenobi in 6 films with 5 starships.
+
+### Exercise 8
+
+Replace the code in that chunk so that it computes each character's film, starship, and vehicle counts, filters to characters who appear in at least 4 films or pilot at least 2 starships, and sorts from most to fewest films (breaking ties by starships descending), printing all matching rows with `name`, `species`, and the three counts. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it computes each character's film, starship, and vehicle counts, filters to characters who appear in at least 4 films or pilot at least 2 starships, and sorts from most to fewest films (breaking ties by starships descending), printing all matching rows with name, species, and the three counts. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-8-answer
+#| echo: true
+starwars |>
+  mutate(
+    n_films = lengths(films),
+    n_starships = lengths(starships),
+    n_vehicles = lengths(vehicles)
+  ) |>
+  filter(n_films >= 4 | n_starships >= 2) |>
+  select(name, species, n_films, n_starships, n_vehicles) |>
+  arrange(desc(n_films), desc(n_starships)) |>
+  print(n = 15)
+```
+
+###
+
+Twelve characters meet either threshold: R2-D2 is the sole character in all 7 films and C-3PO is tied for second with 6, yet both droids are credited with 0 starships and 0 vehicles. Obi-Wan Kenobi leads all 87 characters with 5 starships across 6 films, followed by Anakin Skywalker and Padmé Amidala with 3 starships each across 3 films.
+
+### Exercise 9
+
+Check which movies appear in `starwars` and how unevenly they were catalogued. Replace the code in that chunk so that it unpacks the `films` list-column into one row per character-film appearance and summarizes, for each film, the number of characters and how many of those characters pilot at least one starship, ordered from most to fewest characters. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-9
+#| echo: false
+learnr2::question(
+  "Check which movies appear in starwars and how unevenly they were catalogued. Replace the code in that chunk so that it unpacks the films list-column into one row per character-film appearance and summarizes, for each film, the number of characters and how many of those characters pilot at least one starship, ordered from most to fewest characters. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-9-answer
+#| echo: true
+starwars |>
+  unnest_longer(films) |>
+  summarize(
+    characters = n(),
+    starship_pilots = sum(lengths(starships) > 0),
+    .by = films
+  ) |>
+  arrange(desc(characters))
+```
+
+###
+
+`starwars` was snapshotted from the Star Wars API (SWAPI) with **[tidyr](https://tidyr.tidyverse.org/)**-ready list-columns shortly after *The Force Awakens* (2015), logging minor prequel senators and Jedi (*Attack of the Clones* has 40 characters, *Revenge of the Sith* and *The Phantom Menace* 34 each) far more thoroughly than *The Force Awakens* (11) and omitting Episodes VIII and IX. Although *Attack of the Clones* lists twice as many characters as *Return of the Jedi* (40 versus 20), *Return of the Jedi* has more starship pilots (10 versus 6) because most prequel extras appear once and pilot nothing.
+
+### Exercise 10
+
+Replace the code in that chunk so that it summarizes all 87 characters by their number of film appearances (`1` through `7`), reporting the number of characters, how many pilot at least one starship, the proportion who pilot a starship, and the maximum starships piloted. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so that it summarizes all 87 characters by their number of film appearances (1 through 7), reporting the number of characters, how many pilot at least one starship, the proportion who pilot a starship, and the maximum starships piloted. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-10-answer
+#| echo: true
+starwars |>
+  mutate(
+    n_films = lengths(films),
+    n_starships = lengths(starships)
+  ) |>
+  summarize(
+    characters = n(),
+    pilots = sum(n_starships > 0),
+    prop_pilots = mean(n_starships > 0),
+    max_starships = max(n_starships),
+    .by = n_films
+  ) |>
+  arrange(n_films)
+```
+
+###
+
+More than half the cast (46 of 87 characters) appear in just 1 film and another 18 appear in 2, with none of those 64 characters piloting more than 1 starship. Every character who pilots 2 to 5 starships appears in at least 3 films, though integer counts mean dozens of characters share identical pairs of values.
+
+### Exercise 11
+
+Replace the code in that chunk with a scatterplot of the number of starships piloted on the y-axis against the number of film appearances on the x-axis across all 87 characters in `starwars`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-11
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a scatterplot of the number of starships piloted on the y-axis against the number of film appearances on the x-axis across all 87 characters in starwars. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-11-answer
+#| echo: true
+#| fig-alt: "Scatterplot of n_starships from 0 to 5 against n_films from 1 to 7 across all 87 Star Wars characters, showing only 14 visible dots because identical integer pairs stack on top of one another. Isolated dots appear at 6 films and 5 starships and at 7 films and 0 starships."
+starwars |>
+  mutate(
+    n_films = lengths(films),
+    n_starships = lengths(starships)
+  ) |>
+  ggplot(aes(x = n_films, y = n_starships)) +
+  geom_point()
+```
+
+###
+
+Because unpacking both list-columns yields small integers (`1` to `7` and `0` to `5`), all 87 characters stack onto just 14 distinct points, hiding the 37 one-film characters at `(1, 0)` and the 17 two-film characters at `(2, 0)`. Sizing each point by the count of overlapping characters reveals where most of the cast sits while keeping the recurring pilots visible.
+
+### Exercise 12
+
+Improve the plot. Size the points by the number of overlapping characters at each combination of film appearances and starships piloted, and label the two extreme characters (`Obi-Wan Kenobi` at 5 starships and `R2-D2` at 7 films). Use whole-number axis breaks (`1` to `7` on the x-axis and `0` to `5` on the y-axis), apply a minimal theme, and add a title, a subtitle stating the main takeaway, clear axis and legend labels, and a source caption noting `n = 87`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: lists-data-frames-and-tibbles-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Size the points by the number of overlapping characters at each combination of film appearances and starships piloted, and label the two extreme characters (Obi-Wan Kenobi at 5 starships and R2-D2 at 7 films). Use whole-number axis breaks (1 to 7 on the x-axis and 0 to 5 on the y-axis), apply a minimal theme, and add a title, a subtitle stating the main takeaway, clear axis and legend labels, and a source caption noting n = 87. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lists-data-frames-and-tibbles-12-answer
+#| echo: true
+#| fig-alt: "Count plot of starships piloted (0 to 5) against films appeared in (1 to 7) for all 87 Star Wars characters, with circle size encoding the number of characters at each coordinate. Most characters cluster along 0 starships at 1 or 2 films, R2-D2 sits at 7 films and 0 starships, and every character piloting 2 or more starships appears in at least 3 films, led by Obi-Wan Kenobi at 6 films and 5 starships."
+starwars |>
+  mutate(
+    n_films = lengths(films),
+    n_starships = lengths(starships)
+  ) |>
+  ggplot(aes(x = n_films, y = n_starships)) +
+  geom_count() +
+  geom_text(
+    data = \(d) filter(d, name %in% c("Obi-Wan Kenobi", "R2-D2")),
+    aes(label = name),
+    hjust = 1.15
+  ) +
+  scale_x_continuous(breaks = 1:7) +
+  scale_y_continuous(breaks = 0:5) +
+  theme_minimal() +
+  labs(
+    title = "Starships Piloted by Film Appearances in Star Wars",
+    subtitle = "Most characters pilot zero starships, while every multi-ship pilot\nappears in at least three films (Obi-Wan leads with five)",
+    x = "Films appeared in",
+    y = "Starships piloted",
+    size = "Characters",
+    caption = "Source: dplyr package (starwars), Star Wars API (n = 87)"
+  )
+```
+
+###
+
+Unpacking list-columns element-wise turns nested character vectors into clean integer columns for all 87 rows, showing that 67 characters (77%, including 7-film R2-D2) pilot zero starships while all 6 multi-ship pilots appear in 3 or more films. Across the modern **tidyverse**, the **[vctrs](https://vctrs.r-lib.org/)** package formalizes the type-coercion and size-recycling rules behind tibbles and list-columns so vector operations stay predictable.
+
+## Summary
+
+This tutorial covered [Chapter 3: Vectors](https://adv-r.hadley.nz/vectors-chap.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how atomic vectors, attributes, and S3 atomic vectors work under the hood, and how lists, matrices, data frames, and tibbles build rectangular and hierarchical data structures on top of them.
+
+For the formal rules of type and size stability that underpin **tibble** recycling and **tidyverse** vector functions, read the **vctrs** vignette [Type and size stability](https://vctrs.r-lib.org/articles/stability.html). For the C-level specification of atomic vectors, lists, and attributes in base R, consult the [R Language Definition on Basic types](https://cran.r-project.org/doc/manuals/r-release/R-lang.html#Basic-types).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/vectors/blob/main/analysis.qmd
+```
+
+###
+
+Data frames are one of the biggest and most important ideas in R, combining the column-wise flexibility of lists with the rectangular constraints of matrices. Whenever you write functions that work on both data frames and tibbles, extracting a single column with `[[` rather than `[` or `$` avoids dimension-dropping and partial-matching bugs.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/vectors/
+```
+
+###
+
+Together, atomic vectors and lists span every data vector in R, while `NULL` serves as the generic zero-length sentinel for an absent vector. Knowing the base type and attributes beneath factors, dates, date-times, and list-columns makes unexpected coercions immediately legible.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "vectors")
+```

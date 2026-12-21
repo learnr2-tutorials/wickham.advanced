@@ -1,0 +1,1435 @@
+---
+title: "R6"
+subtitle: "Encapsulated classes, private state, and reference semantics, applied to streaming New York City flight delays by month and by departure hour."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 14
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+knitr::opts_chunk$set(out.width = "90%")
+library(tidyverse)
+library(nycflights13)
+library(R6)
+library(lobstr)
+library(bench)
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 14: R6](https://adv-r.hadley.nz/r6.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to build encapsulated, mutable objects with **[R6](https://r6.r-lib.org/)**, protect internal state with private fields and active bindings, and avoid the aliasing and shared-field bugs caused by reference semantics.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `r6`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"R6"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named r6. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"R6\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer -> Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+**R6** has two special properties that set it apart from S3: it uses encapsulated OOP, where methods belong to objects as `object$method()`, and its objects are mutable, meaning they are modified in place rather than copied on modify.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **R6**, **[lobstr](https://lobstr.r-lib.org/)**, and **[bench](https://bench.r-lib.org/)**, with `#| message: false` so startup messages stay out of the rendered page. Install any package you do not yet have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, R6, lobstr, and bench, with #| message: false so startup messages stay out of the rendered page. Install any package you do not yet have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(R6)
+library(lobstr)
+library(bench)
+```
+
+###
+
+Because **R6** is not built into base R, you load the **R6** package to use it, and `R6Class()` is the only function from the package you ever need to call.
+
+## Classes, methods, and access control
+
+`R6Class()` creates a class alongside its public methods, initializer, printer, private fields, and active bindings in one call. This topic builds a streaming summary class step by step and feeds the 12 months of `flights` through it to see how summer storms and autumn tailwinds move the year-to-date arrival delay.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd`. Define an `Accumulator` **R6** class with a public field `sum = 0` and a public method `add(x = 1)` that adds `x` to `self$sum` and returns `self` invisibly so calls can be chained. Create an instance `acc` with `$new()`, chain three `$add()` calls using the first three `arr_delay` values of `flights`, and print `class(acc)` followed by `acc$sum`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd. Define an Accumulator R6 class with a public field sum = 0 and a public method add(x = 1) that adds x to self$sum and returns self invisibly so calls can be chained. Create an instance acc with $new(), chain three $add() calls using the first three arr_delay values of flights, and print class(acc) followed by acc$sum. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-1-answer
+#| echo: true
+Accumulator <- R6Class("Accumulator", list(
+  sum = 0,
+  add = function(x = 1) {
+    self$sum <- self$sum + x
+    invisible(self)
+  }
+))
+
+acc <- Accumulator$new()
+class(acc)
+acc$
+  add(flights$arr_delay[1])$
+  add(flights$arr_delay[2])$
+  add(flights$arr_delay[3])$
+  sum
+```
+
+###
+
+By convention, **R6** class names use `UpperCamelCase` while fields and methods use `snake_case` and reach the current object via `self$`. Returning `invisible(self)` from side-effect methods enables method chaining, summing the first three arrival delays (`11`, `20`, and `33` minutes) to `64` on an object of class `c("Accumulator", "R6")`.
+
+### Exercise 2
+
+Replace the code in that chunk with a `DelayCounter` **R6** class that holds public fields `label = NULL`, `n = 0L`, and `sum = 0`. Give it an `$initialize(label)` method that checks `label` is a single string, an `$add(x)` method that drops missing values, updates `n` and `sum`, and returns `self` invisibly, and a `$print(...)` method that prints the label, flight count, and mean delay rounded to two decimal places before returning `self` invisibly. Construct an instance `jan` for `"January"`, add January's `arr_delay` values from `flights`, and print `jan`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a DelayCounter R6 class that holds public fields label = NULL, n = 0L, and sum = 0. Give it an $initialize(label) method that checks label is a single string, an $add(x) method that drops missing values, updates n and sum, and returns self invisibly, and a $print(...) method that prints the label, flight count, and mean delay rounded to two decimal places before returning self invisibly. Construct an instance jan for \"January\", add January's arr_delay values from flights, and print jan. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-2-answer
+#| echo: true
+DelayCounter <- R6Class("DelayCounter", list(
+  label = NULL,
+  n = 0L,
+  sum = 0,
+  initialize = function(label) {
+    stopifnot(is.character(label), length(label) == 1)
+    self$label <- label
+  },
+  add = function(x) {
+    x <- x[!is.na(x)]
+    self$n <- self$n + length(x)
+    self$sum <- self$sum + sum(x)
+    invisible(self)
+  },
+  print = function(...) {
+    cat("DelayCounter <", self$label, ">\n", sep = "")
+    cat("  Flights: ", self$n, "\n", sep = "")
+    cat("  Mean delay: ", round(self$sum / self$n, 2), " min\n", sep = "")
+    invisible(self)
+  }
+))
+
+jan <- DelayCounter$new("January")$add(flights$arr_delay[flights$month == 1])
+jan
+```
+
+###
+
+`$initialize()` overrides the default behavior of `$new()` to validate inputs, while `$print()` overrides `print.R6()` and returns `invisible(self)`. Dropping cancelled flights with missing `arr_delay` leaves `26,398` completed January flights with a mean arrival delay of `6.13` minutes.
+
+### Exercise 3
+
+Keep `DelayCounter` and `jan` in that chunk. Below them, modify `DelayCounter` in place with `$set()` to add a public `mean` method returning `self$sum / self$n`. Construct a new counter `feb` for `"February"` fed with February's `arr_delay` values, and display a one-row tibble checking whether `"mean"` is in `names(jan)`, whether `"mean"` is in `names(feb)`, `feb$n`, and `feb$mean()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-3
+#| echo: false
+learnr2::question(
+  "Keep DelayCounter and jan in that chunk. Below them, modify DelayCounter in place with $set() to add a public mean method returning self$sum / self$n. Construct a new counter feb for \"February\" fed with February's arr_delay values, and display a one-row tibble checking whether \"mean\" is in names(jan), whether \"mean\" is in names(feb), feb$n, and feb$mean(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-3-answer
+#| echo: true
+DelayCounter <- R6Class("DelayCounter", list(
+  label = NULL,
+  n = 0L,
+  sum = 0,
+  initialize = function(label) {
+    stopifnot(is.character(label), length(label) == 1)
+    self$label <- label
+  },
+  add = function(x) {
+    x <- x[!is.na(x)]
+    self$n <- self$n + length(x)
+    self$sum <- self$sum + sum(x)
+    invisible(self)
+  },
+  print = function(...) {
+    cat("DelayCounter <", self$label, ">\n", sep = "")
+    cat("  Flights: ", self$n, "\n", sep = "")
+    cat("  Mean delay: ", round(self$sum / self$n, 2), " min\n", sep = "")
+    invisible(self)
+  }
+))
+
+jan <- DelayCounter$new("January")$add(flights$arr_delay[flights$month == 1])
+DelayCounter$set("public", "mean", function() self$sum / self$n)
+feb <- DelayCounter$new("February")$add(flights$arr_delay[flights$month == 2])
+
+tibble(
+  jan_has_mean = "mean" %in% names(jan),
+  feb_has_mean = "mean" %in% names(feb),
+  feb_n = feb$n,
+  feb_mean = feb$mean()
+)
+```
+
+###
+
+New methods added with `$set()` are only available to newly constructed objects (`feb_has_mean` is `TRUE`, with `23,611` flights averaging `5.61` minutes) and are never retrospectively added to existing objects (`jan_has_mean` is `FALSE`). Because methods are bound to individual objects, always reconstruct **R6** instances after changing a class definition.
+
+### Exercise 4
+
+Keep `DelayCounter` (including its `mean` method directly in `public`) and replace the code below it with a subclass `LoggingCounter` that inherits from `DelayCounter`, adds a public field `batches = 0L`, and overrides `add(x)` to increment `self$batches` by `1L` before delegating to the superclass with `super$add(x)`. Construct a `"Q1"` `LoggingCounter`, chain January, February, and March `arr_delay` vectors into it, and print `class()` of the object followed by a one-row tibble of its `batches`, `n`, and `mean()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-4
+#| echo: false
+learnr2::question(
+  "Keep DelayCounter (including its mean method directly in public) and replace the code below it with a subclass LoggingCounter that inherits from DelayCounter, adds a public field batches = 0L, and overrides add(x) to increment self$batches by 1L before delegating to the superclass with super$add(x). Construct a \"Q1\" LoggingCounter, chain January, February, and March arr_delay vectors into it, and print class() of the object followed by a one-row tibble of its batches, n, and mean(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-4-answer
+#| echo: true
+DelayCounter <- R6Class("DelayCounter", list(
+  label = NULL,
+  n = 0L,
+  sum = 0,
+  initialize = function(label) {
+    stopifnot(is.character(label), length(label) == 1)
+    self$label <- label
+  },
+  add = function(x) {
+    x <- x[!is.na(x)]
+    self$n <- self$n + length(x)
+    self$sum <- self$sum + sum(x)
+    invisible(self)
+  },
+  mean = function() self$sum / self$n
+))
+
+LoggingCounter <- R6Class("LoggingCounter",
+  inherit = DelayCounter,
+  public = list(
+    batches = 0L,
+    add = function(x) {
+      self$batches <- self$batches + 1L
+      super$add(x)
+    }
+  )
+)
+
+q1 <- LoggingCounter$new("Q1")$
+  add(flights$arr_delay[flights$month == 1])$
+  add(flights$arr_delay[flights$month == 2])$
+  add(flights$arr_delay[flights$month == 3])
+
+class(q1)
+tibble(batches = q1$batches, n = q1$n, mean_delay = q1$mean())
+```
+
+###
+
+Passing a parent class to `inherit` reflects the full hierarchy in `class(q1)` (`"LoggingCounter"`, `"DelayCounter"`, `"R6"`), while `super$add(x)` delegates to the parent implementation just like `NextMethod()` in S3. Across `3` monthly batches, the `77,911` first-quarter flights averaged `5.86` minutes of arrival delay.
+
+### Exercise 5
+
+Public fields let callers overwrite `n` or `sum` by mistake. Replace the code in that chunk with a `RunningStats` **R6** class that stores `.n = 0L`, `.mean = 0`, and `.m2 = 0` (the running sum of squared deviations) inside `private`. Give it a public `$add(x)` method that drops missing values, updates `.n`, `.mean`, and `.m2` for an incoming numeric batch, and returns `self` invisibly, plus a public `$summary()` method returning a one-row tibble of `n`, `mean`, and `sd`. Feed all `flights$arr_delay` into `tracker <- RunningStats$new()` and print `tracker$.n` followed by `tracker$summary()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-5
+#| echo: false
+learnr2::question(
+  "Public fields let callers overwrite n or sum by mistake. Replace the code in that chunk with a RunningStats R6 class that stores .n = 0L, .mean = 0, and .m2 = 0 (the running sum of squared deviations) inside private. Give it a public $add(x) method that drops missing values, updates .n, .mean, and .m2 for an incoming numeric batch, and returns self invisibly, plus a public $summary() method returning a one-row tibble of n, mean, and sd. Feed all flights$arr_delay into tracker <- RunningStats$new() and print tracker$.n followed by tracker$summary(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-5-answer
+#| echo: true
+RunningStats <- R6Class("RunningStats",
+  private = list(
+    .n = 0L,
+    .mean = 0,
+    .m2 = 0
+  ),
+  public = list(
+    add = function(x) {
+      x <- x[!is.na(x)]
+      nb <- length(x)
+      if (nb == 0L) return(invisible(self))
+      mb <- mean(x)
+      m2b <- sum((x - mb)^2)
+      na <- private$.n
+      ntot <- na + nb
+      delta <- mb - private$.mean
+      private$.mean <- (na * private$.mean + nb * mb) / ntot
+      private$.m2 <- private$.m2 + m2b + delta^2 * na * nb / ntot
+      private$.n <- ntot
+      invisible(self)
+    },
+    summary = function() {
+      tibble(
+        n = private$.n,
+        mean = private$.mean,
+        sd = sqrt(private$.m2 / (private$.n - 1))
+      )
+    }
+  )
+)
+
+tracker <- RunningStats$new()$add(flights$arr_delay)
+tracker$.n
+tracker$summary()
+```
+
+###
+
+Fields defined in `private` are accessed inside methods via `private$` and are invisible from outside (`tracker$.n` returns `NULL`). Across all `327,346` completed flights in 2013, the streaming batch update reproduces the exact mean (`6.90` minutes) and standard deviation (`44.6` minutes) while keeping only three scalars in state.
+
+### Exercise 6
+
+Upgrade `RunningStats` by replacing `$summary()` with `active` fields: add `.label = NULL` to `private`, a validated `label` active field that requires a single string when assigned, read-only `n`, `mean`, and `sd` active fields that throw an informative error if someone tries to assign to them, and `$initialize(label = "flights")` setting `self$label <- label`. Test it on `flights$arr_delay` and return a one-row tibble with `label`, `n`, `mean`, `sd`, and the error message caught by `tryCatch()` when evaluating `tracker$mean <- 0`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-6
+#| echo: false
+learnr2::question(
+  "Upgrade RunningStats by replacing $summary() with active fields: add .label = NULL to private, a validated label active field that requires a single string when assigned, read-only n, mean, and sd active fields that throw an informative error if someone tries to assign to them, and $initialize(label = \"flights\") setting self$label <- label. Test it on flights$arr_delay and return a one-row tibble with label, n, mean, sd, and the error message caught by tryCatch() when evaluating tracker$mean <- 0. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-6-answer
+#| echo: true
+RunningStats <- R6Class("RunningStats",
+  private = list(
+    .label = NULL,
+    .n = 0L,
+    .mean = 0,
+    .m2 = 0
+  ),
+  active = list(
+    label = function(value) {
+      if (missing(value)) {
+        private$.label
+      } else {
+        stopifnot(is.character(value), length(value) == 1)
+        private$.label <- value
+        self
+      }
+    },
+    n = function(value) {
+      if (missing(value)) private$.n else stop("`$n` is read-only", call. = FALSE)
+    },
+    mean = function(value) {
+      if (missing(value)) private$.mean else stop("`$mean` is read-only", call. = FALSE)
+    },
+    sd = function(value) {
+      if (missing(value)) {
+        if (private$.n < 2) NA_real_ else sqrt(private$.m2 / (private$.n - 1))
+      } else {
+        stop("`$sd` is read-only", call. = FALSE)
+      }
+    }
+  ),
+  public = list(
+    initialize = function(label = "flights") {
+      self$label <- label
+    },
+    add = function(x) {
+      x <- x[!is.na(x)]
+      nb <- length(x)
+      if (nb == 0L) return(invisible(self))
+      mb <- mean(x)
+      m2b <- sum((x - mb)^2)
+      na <- private$.n
+      ntot <- na + nb
+      delta <- mb - private$.mean
+      private$.mean <- (na * private$.mean + nb * mb) / ntot
+      private$.m2 <- private$.m2 + m2b + delta^2 * na * nb / ntot
+      private$.n <- ntot
+      invisible(self)
+    }
+  )
+)
+
+tracker <- RunningStats$new("2013 NYC")$add(flights$arr_delay)
+err_msg <- tryCatch(
+  {
+    tracker$mean <- 0
+  },
+  error = function(e) conditionMessage(e)
+)
+
+tibble(
+  label = tracker$label,
+  n = tracker$n,
+  mean = tracker$mean,
+  sd = tracker$sd,
+  write_error = err_msg
+)
+```
+
+###
+
+Active fields look like regular fields from the outside, but each is an active binding taking a single `value` argument: when `value` is `missing()`, the value is retrieved, and otherwise it is modified or rejected. Pairing `active` with `private` makes `$mean` (`6.90`) and `$sd` (`44.6`) effortless to read while blocking `tracker$mean <- 0` with `` `$mean` is read-only ``.
+
+### Exercise 7
+
+Delete the test lines below `RunningStats` so that chunk holds only the `RunningStats` class definition. Then start a new chunk that compares an empty `RunningStats$new("NYC")`, a populated `RunningStats$new("NYC")$add(flights$arr_delay)`, and the raw `flights$arr_delay` vector, returning a one-row tibble with `typeof()` of the **R6** object, the byte growth of the **R6** object after adding all flights (`as.numeric(obj_size(...))`), and the byte size of `flights$arr_delay`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-7
+#| echo: false
+learnr2::question(
+  "Delete the test lines below RunningStats so that chunk holds only the RunningStats class definition. Then start a new chunk that compares an empty RunningStats$new(\"NYC\"), a populated RunningStats$new(\"NYC\")$add(flights$arr_delay), and the raw flights$arr_delay vector, returning a one-row tibble with typeof() of the R6 object, the byte growth of the R6 object after adding all flights (as.numeric(obj_size(...))), and the byte size of flights$arr_delay. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-7-answer
+#| echo: true
+empty_tracker <- RunningStats$new("NYC")
+full_tracker <- RunningStats$new("NYC")$add(flights$arr_delay)
+
+tibble(
+  base_type = typeof(full_tracker),
+  tracker_growth_bytes = as.numeric(obj_size(full_tracker)) - as.numeric(obj_size(empty_tracker)),
+  raw_vector_bytes = as.numeric(obj_size(flights$arr_delay))
+)
+```
+
+###
+
+Every **R6** object is built on top of an environment (`typeof()` is `"environment"`). Updating `.n`, `.mean`, and `.m2` in place adds `0` bytes to the tracker after `327,346` flights, whereas storing the raw `flights$arr_delay` vector requires `2,694,256` bytes (`2.69` MB).
+
+### Exercise 8
+
+Replace the code in that working chunk so that it streams `flights$arr_delay` one month at a time from `1` to `12`: maintain one cumulative `RunningStats` object across the whole year alongside a fresh single-month `RunningStats` object for each month, and print all 12 rows of a tibble with `month`, `month_n`, `month_mean`, `cum_n`, `cum_mean`, and `cum_sd`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk so that it streams flights$arr_delay one month at a time from 1 to 12: maintain one cumulative RunningStats object across the whole year alongside a fresh single-month RunningStats object for each month, and print all 12 rows of a tibble with month, month_n, month_mean, cum_n, cum_mean, and cum_sd. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-8-answer
+#| echo: true
+ytd <- RunningStats$new("YTD")
+
+map(1:12, function(m) {
+  x <- flights$arr_delay[flights$month == m]
+  mo <- RunningStats$new(month.abb[m])$add(x)
+  ytd$add(x)
+  tibble(
+    month = m,
+    month_n = mo$n,
+    month_mean = mo$mean,
+    cum_n = ytd$n,
+    cum_mean = ytd$mean,
+    cum_sd = ytd$sd
+  )
+}) |>
+  list_rbind() |>
+  print(n = 12)
+```
+
+###
+
+The cumulative mean stays near `5.9` minutes through March, surges to `9.43` minutes (`cum_sd = 47.9`) after June (`16.5` min) and July (`16.7` min), and then falls back to `6.18` minutes by November because September flights arrive `4.02` minutes *early* on average!
+
+### Exercise 9
+
+Check whether September and October look early only because of fewer extreme outliers or because everyday flights arrive on time: replace the code in that chunk to summarize non-missing `arr_delay` in `flights` by `month` with the flight count, the share arriving late (`arr_delay > 0`), the share delayed over an hour (`arr_delay > 60`), and the mean delay, sorted from highest to lowest late share across all 12 rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-9
+#| echo: false
+learnr2::question(
+  "Check whether September and October look early only because of fewer extreme outliers or because everyday flights arrive on time: replace the code in that chunk to summarize non-missing arr_delay in flights by month with the flight count, the share arriving late (arr_delay > 0), the share delayed over an hour (arr_delay > 60), and the mean delay, sorted from highest to lowest late share across all 12 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-9-answer
+#| echo: true
+flights |>
+  filter(!is.na(arr_delay)) |>
+  summarize(
+    n = n(),
+    pct_late = mean(arr_delay > 0),
+    pct_over_60 = mean(arr_delay > 60),
+    mean_delay = mean(arr_delay),
+    .by = month
+  ) |>
+  arrange(desc(pct_late)) |>
+  print(n = 12)
+```
+
+###
+
+Both everyday delays and severe tail delays move together: in December (`53.3%` late) and July (`47.0%` late, `14.5%` over an hour), roughly half of flights arrive late, whereas in September only `25.3%` arrive late and `4.76%` exceed an hour.
+
+### Exercise 10
+
+Return to the 12-row `RunningStats` streaming table from Exercise 8, reshape `month_mean` and `cum_mean` into a single column so each series gets its own color, and plot them against `month` as lines with points over a dashed horizontal zero line. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: classes-methods-and-access-control-10
+#| echo: false
+learnr2::question(
+  "Return to the 12-row RunningStats streaming table from Exercise 8, reshape month_mean and cum_mean into a single column so each series gets its own color, and plot them against month as lines with points over a dashed horizontal zero line. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-10-answer
+#| echo: true
+#| fig-alt: "Line chart with points of arrival delay against month from 1 to 12, showing a dashed zero line, a jagged line for month_mean peaking near 17 in months 6 and 7 and dipping to -4 in month 9, and a smoother line for cum_mean rising to 9.4 in month 7 before falling to 6.2 in month 11 and ending near 6.9 in month 12."
+ytd <- RunningStats$new("YTD")
+
+map(1:12, function(m) {
+  x <- flights$arr_delay[flights$month == m]
+  mo <- RunningStats$new(month.abb[m])$add(x)
+  ytd$add(x)
+  tibble(month = m, month_mean = mo$mean, cum_mean = ytd$mean)
+}) |>
+  list_rbind() |>
+  pivot_longer(c(cum_mean, month_mean), names_to = "series", values_to = "delay") |>
+  ggplot(aes(x = month, y = delay, color = series)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Single-month averages swing across a 21-minute range from `+16.7` minutes in July to `-4.0` minutes in September, while the stateful `ytd` accumulator weights each incoming batch by `nb / ntot` so later months nudge the running curve more gently.
+
+### Exercise 11
+
+Improve the plot. Label the months `Jan` through `Dec` on the x-axis, name the two legend entries `"Cumulative year-to-date"` and `"Single month"`, label the y-axis with units, and apply `theme_minimal()`. Add a title, a subtitle stating the main takeaway from the plot, and a caption naming the source. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: classes-methods-and-access-control-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Label the months Jan through Dec on the x-axis, name the two legend entries \"Cumulative year-to-date\" and \"Single month\", label the y-axis with units, and apply theme_minimal(). Add a title, a subtitle stating the main takeaway from the plot, and a caption naming the source. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-methods-and-access-control-11-answer
+#| echo: true
+#| fig-alt: "Line chart of monthly and cumulative year-to-date mean arrival delays in minutes across Jan through Dec 2013 for 327,346 New York City flights. Summer delays near 17 minutes push the year-to-date mean to 9.4 minutes in July, early autumn arrivals pull it back to 6.2 minutes by November, and December holidays lift the full-year mean to 6.9 minutes."
+ytd <- RunningStats$new("YTD")
+
+map(1:12, function(m) {
+  x <- flights$arr_delay[flights$month == m]
+  mo <- RunningStats$new(month.abb[m])$add(x)
+  ytd$add(x)
+  tibble(month = m, month_mean = mo$mean, cum_mean = ytd$mean)
+}) |>
+  list_rbind() |>
+  pivot_longer(c(cum_mean, month_mean), names_to = "series", values_to = "delay") |>
+  mutate(
+    series = if_else(
+      series == "cum_mean",
+      "Cumulative year-to-date",
+      "Single month"
+    )
+  ) |>
+  ggplot(aes(x = month, y = delay, color = series)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:12, labels = month.abb) +
+  theme_minimal() +
+  labs(
+    title = "Monthly and Year-to-Date Arrival Delays in New York City",
+    subtitle = "June and July storms push the running mean to 9.4 minutes,\nbefore early autumn flights pull it back near 6 minutes",
+    x = "Month",
+    y = "Mean arrival delay (minutes)",
+    color = NULL,
+    caption = "Source: nycflights13 package, U.S. Bureau of Transportation Statistics, 2013 (n = 327,346)"
+  )
+```
+
+###
+
+Keeping `.n`, `.mean`, and `.m2` private behind read-only active bindings guarantees internal consistency across all 12 monthly updates: nobody can change `$mean` without also updating the count and sum of squares that drive future batches.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Stream monthly arrival delays with an R6 class
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: classes-methods-and-access-control-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Stream monthly arrival delays with an R6 class In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+8b4d2e1 (HEAD -> main, origin/main) Stream monthly arrival delays with an R6 class
+4c91a03 Create analysis.qmd
+1f70e5b Initial commit
+```
+
+###
+
+Anything marked `private` can be refactored safely because outside callers cannot rely on it, whereas `public` and `active` elements form the contract users depend on.
+
+## Reference semantics
+
+The primary consequence of reference semantics is that **R6** objects are not copied when modified, which changes how assignment, function calls, finalizers, and nested **R6** fields behave. This topic uncovers two silent reference bugs—a shared default **R6** field and a shallow `$clone()`—and fixes them to track how arrival delays build hour by hour across New York City's three airports.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd`. Create `s1 <- RunningStats$new("EWR")`, assign `s2 <- s1`, and add Newark's 5 a.m. `arr_delay` values (`origin == "EWR"` and `hour == 5`) to `s1` only. Display a one-row tibble checking `obj_addr(s1) == obj_addr(s2)` along with `s1$n`, `s2$n`, `s1$mean`, and `s2$mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd. Create s1 <- RunningStats$new(\"EWR\"), assign s2 <- s1, and add Newark's 5 a.m. arr_delay values (origin == \"EWR\" and hour == 5) to s1 only. Display a one-row tibble checking obj_addr(s1) == obj_addr(s2) along with s1$n, s2$n, s1$mean, and s2$mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-1-answer
+#| echo: true
+s1 <- RunningStats$new("EWR")
+s2 <- s1
+s1$add(flights$arr_delay[flights$origin == "EWR" & flights$hour == 5])
+
+tibble(
+  same_addr = obj_addr(s1) == obj_addr(s2),
+  s1_n = s1$n,
+  s2_n = s2$n,
+  s1_mean = s1$mean,
+  s2_mean = s2$mean
+)
+```
+
+###
+
+Because **R6** objects are never copied on modify, `s2 <- s1` binds both names to the exact same object in memory (`same_addr` is `TRUE`). Mutating `s1` with Newark's `889` 5 a.m. flights (`-5.75` minutes, arriving nearly 6 minutes early) mutates `s2` identically.
+
+### Exercise 2
+
+Update that chunk so that after adding the 5 a.m. Newark flights to `s1`, you copy `s1` with `s2 <- s1$clone()` and then add Newark's 6 a.m. flights (`origin == "EWR"` and `hour == 6`) to `s1` only. Return the same tibble of `same_addr`, `s1_n`, `s2_n`, `s1_mean`, and `s2_mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-2
+#| echo: false
+learnr2::question(
+  "Update that chunk so that after adding the 5 a.m. Newark flights to s1, you copy s1 with s2 <- s1$clone() and then add Newark's 6 a.m. flights (origin == \"EWR\" and hour == 6) to s1 only. Return the same tibble of same_addr, s1_n, s2_n, s1_mean, and s2_mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-2-answer
+#| echo: true
+s1 <- RunningStats$new("EWR")$
+  add(flights$arr_delay[flights$origin == "EWR" & flights$hour == 5])
+s2 <- s1$clone()
+s1$add(flights$arr_delay[flights$origin == "EWR" & flights$hour == 6])
+
+tibble(
+  same_addr = obj_addr(s1) == obj_addr(s2),
+  s1_n = s1$n,
+  s2_n = s2$n,
+  s1_mean = s1$mean,
+  s2_mean = s2$mean
+)
+```
+
+###
+
+When you want an independent copy of an **R6** object, you call `$clone()` explicitly (`same_addr` is now `FALSE`). `s2` preserves the 5 a.m. snapshot (`889` flights at `-5.75` minutes) while `s1` advances through 6 a.m. to `11,817` flights at `-3.46` minutes.
+
+### Exercise 3
+
+Replace the code in that chunk with a function `ingest_hour(tracker, df, hr)` that feeds `df$arr_delay[df$hour == hr]` into `tracker$add()` and returns `tracker$mean`. Filter `flights` to `ewr_df` (`origin == "EWR"`), create `ewr <- RunningStats$new("EWR")`, call `m5 <- ingest_hour(ewr, ewr_df, 5)` and `m6 <- ingest_hour(ewr, ewr_df, 6)`, and display a tibble of `m5`, `m6`, `ewr$n`, and `ewr$mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a function ingest_hour(tracker, df, hr) that feeds df$arr_delay[df$hour == hr] into tracker$add() and returns tracker$mean. Filter flights to ewr_df (origin == \"EWR\"), create ewr <- RunningStats$new(\"EWR\"), call m5 <- ingest_hour(ewr, ewr_df, 5) and m6 <- ingest_hour(ewr, ewr_df, 6), and display a tibble of m5, m6, ewr$n, and ewr$mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-3-answer
+#| echo: true
+ingest_hour <- function(tracker, df, hr) {
+  tracker$add(df$arr_delay[df$hour == hr])
+  tracker$mean
+}
+
+ewr_df <- flights |> filter(origin == "EWR")
+ewr <- RunningStats$new("EWR")
+m5 <- ingest_hour(ewr, ewr_df, 5)
+m6 <- ingest_hour(ewr, ewr_df, 6)
+
+tibble(m5, m6, final_n = ewr$n, final_mean = ewr$mean)
+```
+
+###
+
+Reference semantics makes code harder to reason about: unlike ordinary R functions that only create a return value, `ingest_hour()` mutates its `ewr` input in place (`final_n = 11,817`). To avoid surprises, functions should generally either return a value or modify their **R6** inputs, not both.
+
+### Exercise 4
+
+Replace the code in that chunk with a `TemporaryFile` **R6** class that has a public field `path = NULL`, a public `initialize()` method setting `self$path <- tempfile()`, and a `private` `finalize()` method deleting `self$path` with `unlink()`. Create `tf <- TemporaryFile$new()`, write `"flight log"` to `tf$path` with `writeLines()`, save `saved_path <- tf$path` and `exists_before <- file.exists(saved_path)`, then remove `tf` with `rm(tf)`, trigger garbage collection silently with `invisible(gc())`, and return a tibble comparing `exists_before` and `file.exists(saved_path)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with a TemporaryFile R6 class that has a public field path = NULL, a public initialize() method setting self$path <- tempfile(), and a private finalize() method deleting self$path with unlink(). Create tf <- TemporaryFile$new(), write \"flight log\" to tf$path with writeLines(), save saved_path <- tf$path and exists_before <- file.exists(saved_path), then remove tf with rm(tf), trigger garbage collection silently with invisible(gc()), and return a tibble comparing exists_before and file.exists(saved_path). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-4-answer
+#| echo: true
+TemporaryFile <- R6Class("TemporaryFile",
+  public = list(
+    path = NULL,
+    initialize = function() {
+      self$path <- tempfile()
+    }
+  ),
+  private = list(
+    finalize = function() {
+      unlink(self$path)
+    }
+  )
+)
+
+tf <- TemporaryFile$new()
+writeLines("flight log", tf$path)
+saved_path <- tf$path
+exists_before <- file.exists(saved_path)
+rm(tf)
+invisible(gc())
+
+tibble(exists_before, exists_after = file.exists(saved_path))
+```
+
+###
+
+Since **R6** objects are not copied on modify, they are deleted only once, so a private `finalize()` method complements `$initialize()` just like `on.exit()` inside a function. Unbinding `tf` and running `gc()` triggers the finalizer automatically, turning `file.exists(saved_path)` from `TRUE` to `FALSE`.
+
+### Exercise 5
+
+Now test what happens when an **R6** object is placed directly in a class's default field list. Replace the code in that chunk with a `BuggyAirport` **R6** class whose public list defines `origin = NULL`, `stats = RunningStats$new()`, and `initialize = function(origin) self$origin <- origin`. Create instances for `"EWR"`, `"JFK"`, and `"LGA"`, feed each airport's `arr_delay` vector from `flights` into its `$stats$add()`, and return a three-row tibble with `origin`, `n`, `mean`, and whether each monitor's `$stats` shares the same `obj_addr()` as the `"EWR"` monitor's `$stats`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-5
+#| echo: false
+learnr2::question(
+  "Now test what happens when an R6 object is placed directly in a class's default field list. Replace the code in that chunk with a BuggyAirport R6 class whose public list defines origin = NULL, stats = RunningStats$new(), and initialize = function(origin) self$origin <- origin. Create instances for \"EWR\", \"JFK\", and \"LGA\", feed each airport's arr_delay vector from flights into its $stats$add(), and return a three-row tibble with origin, n, mean, and whether each monitor's $stats shares the same obj_addr() as the \"EWR\" monitor's $stats. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-5-answer
+#| echo: true
+BuggyAirport <- R6Class("BuggyAirport", list(
+  origin = NULL,
+  stats = RunningStats$new(),
+  initialize = function(origin) {
+    self$origin <- origin
+  }
+))
+
+monitors <- set_names(c("EWR", "JFK", "LGA")) |>
+  map(function(orig) {
+    mon <- BuggyAirport$new(orig)
+    mon$stats$add(flights$arr_delay[flights$origin == orig])
+    mon
+  })
+
+ewr_stats_addr <- obj_addr(monitors$EWR$stats)
+
+map(monitors, function(mon) {
+  tibble(
+    origin = mon$origin,
+    n = mon$stats$n,
+    mean = mon$stats$mean,
+    shared_stats = obj_addr(mon$stats) == ewr_stats_addr
+  )
+}) |>
+  list_rbind()
+```
+
+###
+
+If you use an **R6** instance as the default value of a field, `RunningStats$new()` runs only once when `BuggyAirport` is defined, so every instance shares the exact same `stats` object (`shared_stats` is `TRUE` for all three). Instead of per-airport averages, all three monitors report the combined `327,346` flights and `6.90`-minute citywide mean!
+
+### Exercise 6
+
+Fix that bug by renaming the class `AirportMonitor`, setting `stats = NULL` in the class definition, and constructing `self$stats <- RunningStats$new(origin)` inside `$initialize(origin)`. Run the same three airports (`"EWR"`, `"JFK"`, `"LGA"`) and return a tibble of `origin`, `n`, `mean`, `sd`, and `shared_stats`, sorted from highest to lowest `mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-6
+#| echo: false
+learnr2::question(
+  "Fix that bug by renaming the class AirportMonitor, setting stats = NULL in the class definition, and constructing self$stats <- RunningStats$new(origin) inside $initialize(origin). Run the same three airports (\"EWR\", \"JFK\", \"LGA\") and return a tibble of origin, n, mean, sd, and shared_stats, sorted from highest to lowest mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-6-answer
+#| echo: true
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+monitors <- set_names(c("EWR", "JFK", "LGA")) |>
+  map(function(orig) {
+    mon <- AirportMonitor$new(orig)
+    mon$stats$add(flights$arr_delay[flights$origin == orig])
+    mon
+  })
+
+ewr_stats_addr <- obj_addr(monitors$EWR$stats)
+
+map(monitors, function(mon) {
+  tibble(
+    origin = mon$origin,
+    n = mon$stats$n,
+    mean = mon$stats$mean,
+    sd = mon$stats$sd,
+    shared_stats = obj_addr(mon$stats) == ewr_stats_addr
+  )
+}) |>
+  list_rbind() |>
+  arrange(desc(mean))
+```
+
+###
+
+Moving `RunningStats$new(origin)` inside `$initialize()` creates a fresh tracker on every `$new()` call (`shared_stats` is `FALSE` for JFK and LGA), uncovering a sharp gap: Newark (`EWR`) averages `9.11` minutes of arrival delay across `117,127` flights, more than half again as high as LaGuardia (`5.78` minutes) and JFK (`5.55` minutes).
+
+### Exercise 7
+
+Keep `AirportMonitor` at the top of that chunk, and test what a default `$clone()` does when a class holds a nested **R6** field. Create `ewr <- AirportMonitor$new("EWR")`, feed it Newark's morning flights (`origin == "EWR"` and `hour <= 11`), save `morning <- ewr$clone()`, and then feed Newark's afternoon and evening flights (`origin == "EWR"` and `hour >= 12`) into `ewr$stats$add()`. Display a one-row tibble with `same_outer = obj_addr(ewr) == obj_addr(morning)`, `same_inner = obj_addr(ewr$stats) == obj_addr(morning$stats)`, `morning$stats$mean`, and `ewr$stats$mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-7
+#| echo: false
+learnr2::question(
+  "Keep AirportMonitor at the top of that chunk, and test what a default $clone() does when a class holds a nested R6 field. Create ewr <- AirportMonitor$new(\"EWR\"), feed it Newark's morning flights (origin == \"EWR\" and hour <= 11), save morning <- ewr$clone(), and then feed Newark's afternoon and evening flights (origin == \"EWR\" and hour >= 12) into ewr$stats$add(). Display a one-row tibble with same_outer = obj_addr(ewr) == obj_addr(morning), same_inner = obj_addr(ewr$stats) == obj_addr(morning$stats), morning$stats$mean, and ewr$stats$mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-7-answer
+#| echo: true
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+ewr <- AirportMonitor$new("EWR")
+ewr$stats$add(flights$arr_delay[flights$origin == "EWR" & flights$hour <= 11])
+morning <- ewr$clone()
+ewr$stats$add(flights$arr_delay[flights$origin == "EWR" & flights$hour >= 12])
+
+tibble(
+  same_outer = obj_addr(ewr) == obj_addr(morning),
+  same_inner = obj_addr(ewr$stats) == obj_addr(morning$stats),
+  morning_mean = morning$stats$mean,
+  full_day_mean = ewr$stats$mean
+)
+```
+
+###
+
+`$clone()` does not recursively clone nested **R6** objects by default: `same_outer` is `FALSE`, yet `same_inner` is `TRUE`! Feeding afternoon flights into `ewr` silently overwrote `morning$stats$mean` to `9.11` minutes.
+
+### Exercise 8
+
+Switch `clone()` to `clone(deep = TRUE)` and run that morning-versus-full-day comparison across `"EWR"`, `"JFK"`, and `"LGA"`: for each airport, feed morning flights (`hour <= 11`), take `morning <- mon$clone(deep = TRUE)`, then feed afternoon and evening flights (`hour >= 12`), returning a three-row tibble with `origin`, `morning_n`, `morning_mean`, `full_n`, and `full_mean`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-8
+#| echo: false
+learnr2::question(
+  "Switch clone() to clone(deep = TRUE) and run that morning-versus-full-day comparison across \"EWR\", \"JFK\", and \"LGA\": for each airport, feed morning flights (hour <= 11), take morning <- mon$clone(deep = TRUE), then feed afternoon and evening flights (hour >= 12), returning a three-row tibble with origin, morning_n, morning_mean, full_n, and full_mean. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-8-answer
+#| echo: true
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+map(c("EWR", "JFK", "LGA"), function(orig) {
+  mon <- AirportMonitor$new(orig)
+  mon$stats$add(flights$arr_delay[flights$origin == orig & flights$hour <= 11])
+  morning <- mon$clone(deep = TRUE)
+  mon$stats$add(flights$arr_delay[flights$origin == orig & flights$hour >= 12])
+  tibble(
+    origin = orig,
+    morning_n = morning$stats$n,
+    morning_mean = morning$stats$mean,
+    full_n = mon$stats$n,
+    full_mean = mon$stats$mean
+  )
+}) |>
+  list_rbind()
+```
+
+###
+
+`$clone(deep = TRUE)` recursively clones nested **R6** fields and uncovers a striking pattern: across more than `38,000` morning departures per airport, *every* New York City airport arrives early on average (`-1.19` min at Newark, `-2.15` min at JFK, and `-2.22` min at LaGuardia), so the entire full-day delay accumulates after noon!
+
+### Exercise 9
+
+Before tracking all 19 departure hours, test why the chapter teaches **R6** rather than base R's Reference Classes (`RC` from **[methods](https://stat.ethz.ch/R-manual/R-devel/library/methods/html/00Index.html)**): replace the code in that chunk to compare a tiny `R6Class` accumulator against an equivalent `methods::setRefClass()` accumulator, returning a two-row tibble with each system's name, `isS4()` on an instance, `as.numeric(obj_size())` of an instance, and median `$add(1)` call time from `bench::mark(..., check = FALSE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-9
+#| echo: false
+learnr2::question(
+  "Before tracking all 19 departure hours, test why the chapter teaches R6 rather than base R's Reference Classes (RC from methods): replace the code in that chunk to compare a tiny R6Class accumulator against an equivalent methods::setRefClass() accumulator, returning a two-row tibble with each system's name, isS4() on an instance, as.numeric(obj_size()) of an instance, and median $add(1) call time from bench::mark(..., check = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-9-answer
+#| echo: true
+R6Acc <- R6Class("R6Acc", list(
+  sum = 0,
+  add = function(x = 1) {
+    self$sum <- self$sum + x
+    invisible(self)
+  }
+))
+
+RCAcc <- methods::setRefClass("RCAcc",
+  fields = list(sum = "numeric"),
+  methods = list(
+    initialize = function(sum = 0) {
+      sum <<- sum
+    },
+    add = function(x = 1) {
+      sum <<- sum + x
+      invisible(.self)
+    }
+  )
+)
+
+r6_x <- R6Acc$new()
+rc_x <- RCAcc$new()
+bm <- bench::mark(
+  R6 = r6_x$add(1),
+  RC = rc_x$add(1),
+  check = FALSE
+)
+
+tibble(
+  system = c("R6", "RC"),
+  is_s4 = c(isS4(r6_x), isS4(rc_x)),
+  instance_bytes = c(as.numeric(obj_size(r6_x)), as.numeric(obj_size(rc_x))),
+  median_time = bm$median
+)
+```
+
+###
+
+Both systems build on environments, but `RC` uses S4 (`is_s4` is `TRUE`) and modifies fields implicitly with `<<-` rather than explicit `self$`. A single `RC` instance occupies more than 7 times as many bytes as an **R6** instance and dispatches several times slower, which is why **[shiny](https://shiny.posit.co/)** gained a substantial speedup by switching from `RC` to **R6**.
+
+### Exercise 10
+
+Replace the benchmark in that chunk with `AirportMonitor` again. For each airport (`"EWR"`, `"JFK"`, `"LGA"`), step through scheduled departure hours `5:23`, add each hour's non-missing `arr_delay` values to that airport's `AirportMonitor`, and take a `clone(deep = TRUE)` snapshot after every hour to build a 57-row table of `origin`, `hour`, `cum_n`, and `cum_mean`. Display a summary view filtered to hours `6`, `11`, `14`, `17`, `20`, and `23` with one column per airport. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reference-semantics-10
+#| echo: false
+learnr2::question(
+  "Replace the benchmark in that chunk with AirportMonitor again. For each airport (\"EWR\", \"JFK\", \"LGA\"), step through scheduled departure hours 5:23, add each hour's non-missing arr_delay values to that airport's AirportMonitor, and take a clone(deep = TRUE) snapshot after every hour to build a 57-row table of origin, hour, cum_n, and cum_mean. Display a summary view filtered to hours 6, 11, 14, 17, 20, and 23 with one column per airport. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-10-answer
+#| echo: true
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+map(c("EWR", "JFK", "LGA"), function(orig) {
+  mon <- AirportMonitor$new(orig)
+  orig_df <- flights |> filter(origin == orig, !is.na(arr_delay))
+  map(5:23, function(h) {
+    mon$stats$add(orig_df$arr_delay[orig_df$hour == h])
+    snap <- mon$clone(deep = TRUE)
+    tibble(
+      origin = snap$origin,
+      hour = h,
+      cum_n = snap$stats$n,
+      cum_mean = snap$stats$mean
+    )
+  }) |>
+    list_rbind()
+}) |>
+  list_rbind() |>
+  filter(hour %in% c(6, 11, 14, 17, 20, 23)) |>
+  select(origin, hour, cum_mean) |>
+  pivot_wider(names_from = origin, values_from = cum_mean)
+```
+
+###
+
+At 11 a.m. all three airports are still running early (`-1.19` to `-2.22` minutes), by 2 p.m. (`hour == 14`) Newark (`+1.87` min) and LaGuardia (`+0.41` min) have tipped positive while JFK remains slightly early (`-0.13` min), and by 11 p.m. Newark's cumulative average (`9.11` min) sits more than `3.3` minutes above both rivals.
+
+### Exercise 11
+
+Plot all 57 rows of that hourly snapshot table (`hours 5:23` across `EWR`, `JFK`, and `LGA`) with `hour` on the x-axis, `cum_mean` on the y-axis, and `origin` mapped to color as lines with points over a dashed horizontal zero line. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: reference-semantics-11
+#| echo: false
+learnr2::question(
+  "Plot all 57 rows of that hourly snapshot table (hours 5:23 across EWR, JFK, and LGA) with hour on the x-axis, cum_mean on the y-axis, and origin mapped to color as lines with points over a dashed horizontal zero line. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-11-answer
+#| echo: true
+#| fig-alt: "Line chart with points of cumulative mean arrival delay against scheduled departure hour from 5 to 23, with one colored line each for EWR, JFK, and LGA and a dashed line at 0. All three lines stay below 0 through hour 12, then climb through the afternoon and evening, with EWR rising steepest to 9.1 minutes while LGA and JFK level off near 5.8 and 5.6 minutes."
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+map(c("EWR", "JFK", "LGA"), function(orig) {
+  mon <- AirportMonitor$new(orig)
+  orig_df <- flights |> filter(origin == orig, !is.na(arr_delay))
+  map(5:23, function(h) {
+    mon$stats$add(orig_df$arr_delay[orig_df$hour == h])
+    snap <- mon$clone(deep = TRUE)
+    tibble(origin = snap$origin, hour = h, cum_mean = snap$stats$mean)
+  }) |>
+    list_rbind()
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = hour, y = cum_mean, color = origin)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Every airport begins the day several minutes early before aircraft turnarounds compound afternoon delays, and Newark separates from JFK and LaGuardia starting right at the 8 a.m. morning push.
+
+### Exercise 12
+
+Improve the plot. Label departure hours as clock times (`6 a.m.`, `9 a.m.`, `12 p.m.`, `3 p.m.`, `6 p.m.`, `9 p.m.`), name the three airports `"Newark (EWR)"`, `"LaGuardia (LGA)"`, and `"JFK"` ordered to match the right-hand ends of the lines, label the y-axis with units, and apply `theme_minimal()`. Add a title, a subtitle stating the main takeaway, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: reference-semantics-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Label departure hours as clock times (6 a.m., 9 a.m., 12 p.m., 3 p.m., 6 p.m., 9 p.m.), name the three airports \"Newark (EWR)\", \"LaGuardia (LGA)\", and \"JFK\" ordered to match the right-hand ends of the lines, label the y-axis with units, and apply theme_minimal(). Add a title, a subtitle stating the main takeaway, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reference-semantics-12-answer
+#| echo: true
+#| fig-alt: "Line chart of cumulative mean arrival delay in minutes by scheduled departure hour from 5 a.m. to 11 p.m. across Newark (EWR), LaGuardia (LGA), and JFK in 2013. All three airports average early arrivals through noon, before afternoon and evening delays lift Newark to 9.1 minutes, ahead of LaGuardia at 5.8 minutes and JFK at 5.6 minutes."
+AirportMonitor <- R6Class("AirportMonitor", list(
+  origin = NULL,
+  stats = NULL,
+  initialize = function(origin) {
+    self$origin <- origin
+    self$stats <- RunningStats$new(origin)
+  }
+))
+
+map(c("EWR", "JFK", "LGA"), function(orig) {
+  mon <- AirportMonitor$new(orig)
+  orig_df <- flights |> filter(origin == orig, !is.na(arr_delay))
+  map(5:23, function(h) {
+    mon$stats$add(orig_df$arr_delay[orig_df$hour == h])
+    snap <- mon$clone(deep = TRUE)
+    tibble(origin = snap$origin, hour = h, cum_mean = snap$stats$mean)
+  }) |>
+    list_rbind()
+}) |>
+  list_rbind() |>
+  mutate(
+    airport = fct_recode(
+      origin,
+      "Newark (EWR)" = "EWR",
+      "LaGuardia (LGA)" = "LGA",
+      "JFK" = "JFK"
+    ) |>
+      fct_reorder2(hour, cum_mean)
+  ) |>
+  ggplot(aes(x = hour, y = cum_mean, color = airport)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(6, 9, 12, 15, 18, 21),
+    labels = c("6 a.m.", "9 a.m.", "12 p.m.", "3 p.m.", "6 p.m.", "9 p.m.")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Cumulative Arrival Delay Through the Day by New York City Airport",
+    subtitle = "All three airports run early through noon, before afternoon delays\nlift Newark to 9.1 minutes, well above LaGuardia (5.8) and JFK (5.6)",
+    x = "Scheduled departure hour",
+    y = "Cumulative mean arrival delay (minutes)",
+    color = NULL,
+    caption = "Source: nycflights13 package, U.S. Bureau of Transportation Statistics, 2013 (n = 327,346)"
+  )
+```
+
+###
+
+Constructing nested **R6** fields inside `$initialize()` keeps the three airport monitors separate, and snapshotting with `$clone(deep = TRUE)` preserves each hour's cumulative state as later departures mutate the live accumulators in place.
+
+## Summary
+
+This tutorial covered [Chapter 14: R6](https://adv-r.hadley.nz/r6.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to build encapsulated, mutable objects with **R6**, protect internal state with private fields and active bindings, and avoid the aliasing and shared-field bugs caused by reference semantics.
+
+For complete documentation on **R6** classes, cloning, inheritance, and portable classes, read the [Introduction to R6](https://r6.r-lib.org/articles/Introduction.html) vignette on the **R6** website. For microbenchmarks comparing **R6** and base reference classes, read the [Performance](https://r6.r-lib.org/articles/Performance.html) vignette.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/r6/blob/main/analysis.qmd
+```
+
+###
+
+If you have learned OOP in Python or Java, **R6** feels immediately familiar, yet in R you should reach for S3 by default and save **R6** for problems that genuinely require mutable shared state or external resource cleanup.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/r6/
+```
+
+###
+
+Because **R6** is distributed as an independent CRAN package rather than tied to base R releases like `RC`, packages across the **tidyverse** can rely on consistent behavior across R versions.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "r6")
+```

@@ -1,0 +1,1362 @@
+---
+title: "Improving Performance"
+subtitle: "Organising benchmarks and stripping redundant work to accelerate 1,000 flight regressions, and vectorising matrix operations to speed up 1,000 two-sample t-tests a thousandfold."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 24
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(bench)
+library(lobstr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 24: Improving performance](https://adv-r.hadley.nz/perf-improve.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to organise safe benchmarks with **[bench](https://bench.r-lib.org/)**, speed up bottlenecks by doing less work, avoid quadratic copies in loops, and vectorise repeated statistical tests with C-backed matrix operations.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `improving-performance`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Improving Performance"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named improving-performance. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Improving Performance\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Once profiling has identified a genuine bottleneck, be pragmatic and set a goal time for your code rather than trying to eliminate every inefficiency. Spending hours of human time to shave seconds off a one-off script is a poor trade, so optimise only the critical code up to your goal and keep a clear record of every approach you test in `analysis.qmd`.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **bench**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, bench, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(bench)
+library(lobstr)
+```
+
+###
+
+Trying to make code faster invites two common traps: writing faster code that returns wrong answers, and writing complicated code that is no faster at all. Pairing **bench** with real flight records from **nycflights13** and byte counts from **lobstr** lets you verify correctness and speed side by side.
+
+## Doing as little as possible
+
+Before rewriting an algorithm from scratch, organise candidate functions around a representative test case, check existing solutions, and let R do less work by choosing tailored functions and supplying known types. This topic applies those techniques to `flights` from **nycflights13**, culminating in fitting 1,000 bootstrap regressions of flight time on distance nearly 100 times faster than `lm()`.
+
+### Exercise 1
+
+Start a new chunk that extracts `air <- flights$air_time[!is.na(flights$air_time)]`, defines `mean1 <- function(x) mean(x)` and `mean2 <- function(x) sum(x) / length(x)`, prints `round(mean1(air), 2)`, and compares `mean1(air)` against `mean2(air)` with `bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that extracts air <- flights$air_time[!is.na(flights$air_time)], defines mean1 <- function(x) mean(x) and mean2 <- function(x) sum(x) / length(x), prints round(mean1(air), 2), and compares mean1(air) against mean2(air) with bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-1-answer
+#| echo: true
+air <- flights$air_time[!is.na(flights$air_time)]
+mean1 <- function(x) mean(x)
+mean2 <- function(x) sum(x) / length(x)
+
+round(mean1(air), 2)
+bench::mark(
+  mean1(air),
+  mean2(air),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Encapsulating each candidate in its own function lets `bench::mark()` verify automatically with `all.equal()` that both return `150.69` minutes across all 327,346 non-missing flights. Even on a plain numeric vector, `mean()` takes roughly twice as long as `sum(x) / length(x)` because `mean()` makes two passes over the data for extra numerical accuracy.
+
+### Exercise 2
+
+Replace the code in that chunk to compare four ways of computing column means across the 14 numeric columns of `num_df <- flights |> slice(1:20000) |> select(where(is.numeric))`. Benchmark `apply = apply(num_df, 2, mean, na.rm = TRUE)`, `sapply = sapply(num_df, mean, na.rm = TRUE)`, `vapply = vapply(num_df, mean, numeric(1), na.rm = TRUE)`, and `colMeans = colMeans(num_df, na.rm = TRUE)` with `bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare four ways of computing column means across the 14 numeric columns of num_df <- flights |> slice(1:20000) |> select(where(is.numeric)). Benchmark apply = apply(num_df, 2, mean, na.rm = TRUE), sapply = sapply(num_df, mean, na.rm = TRUE), vapply = vapply(num_df, mean, numeric(1), na.rm = TRUE), and colMeans = colMeans(num_df, na.rm = TRUE) with bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-2-answer
+#| echo: true
+num_df <- flights |>
+  slice(1:20000) |>
+  select(where(is.numeric))
+
+bench::mark(
+  apply = apply(num_df, 2, mean, na.rm = TRUE),
+  sapply = sapply(num_df, mean, na.rm = TRUE),
+  vapply = vapply(num_df, mean, numeric(1), na.rm = TRUE),
+  colMeans = colMeans(num_df, na.rm = TRUE),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+The easiest way to make a function faster is to let it do less work by picking a tool tailored to your exact input and output types. Passing a data frame to `apply()` forces R to coerce all 14 columns into a single matrix and allocate `13.88 MB`, whereas `vapply()` pre-specifies `numeric(1)` (`5.79 MB`) and `colMeans()` runs roughly ten times faster than `apply()` while allocating just `2.16 MB`.
+
+### Exercise 3
+
+Functions also do less work when you tell them what you already know about the data. Replace the code in that chunk to store `carriers <- flights$carrier` and `known_lvls <- sort(unique(carriers))`, then benchmark `auto_levels = factor(carriers)` against `known_levels = factor(carriers, levels = known_lvls)` with `bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-3
+#| echo: false
+learnr2::question(
+  "Functions also do less work when you tell them what you already know about the data. Replace the code in that chunk to store carriers <- flights$carrier and known_lvls <- sort(unique(carriers)), then benchmark auto_levels = factor(carriers) against known_levels = factor(carriers, levels = known_lvls) with bench::mark(..., min_time = 0.05, filter_gc = FALSE) |> select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-3-answer
+#| echo: true
+carriers <- flights$carrier
+known_lvls <- sort(unique(carriers))
+
+bench::mark(
+  auto_levels = factor(carriers),
+  known_levels = factor(carriers, levels = known_lvls),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Without `levels`, `factor()` scans all 336,776 strings to discover and sort the 16 unique airline codes, allocating `9.14 MB`. Passing `levels = known_lvls` skips that discovery pass, cutting memory allocation more than in half to `3.85 MB` and running over twice as fast.
+
+### Exercise 4
+
+Test the same principle on CSV import with `read.csv()` versus `read_csv()` from **[readr](https://readr.tidyverse.org/)**. Replace the code in that chunk to write the first 10,000 rows of `flights |> select(year, month, day, dep_delay, arr_delay, carrier, distance)` to `tmp_csv <- tempfile(fileext = ".csv")` with `write_csv()`, then benchmark `base_auto = read.csv(tmp_csv)`, `base_typed = read.csv(tmp_csv, colClasses = c("integer", "integer", "integer", "numeric", "numeric", "character", "numeric"))`, and `readr_csv = read_csv(tmp_csv, show_col_types = FALSE)` using `bench::mark(..., check = FALSE, iterations = 2, filter_gc = FALSE) |> select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-4
+#| echo: false
+learnr2::question(
+  "Test the same principle on CSV import with read.csv() versus read_csv() from readr. Replace the code in that chunk to write the first 10,000 rows of flights |> select(year, month, day, dep_delay, arr_delay, carrier, distance) to tmp_csv <- tempfile(fileext = \".csv\") with write_csv(), then benchmark base_auto = read.csv(tmp_csv), base_typed = read.csv(tmp_csv, colClasses = c(\"integer\", \"integer\", \"integer\", \"numeric\", \"numeric\", \"character\", \"numeric\")), and readr_csv = read_csv(tmp_csv, show_col_types = FALSE) using bench::mark(..., check = FALSE, iterations = 2, filter_gc = FALSE) |> select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-4-answer
+#| echo: true
+tmp_csv <- tempfile(fileext = ".csv")
+flights |>
+  slice(1:10000) |>
+  select(year, month, day, dep_delay, arr_delay, carrier, distance) |>
+  write_csv(tmp_csv)
+
+bench::mark(
+  base_auto = read.csv(tmp_csv),
+  base_typed = read.csv(
+    tmp_csv,
+    colClasses = c("integer", "integer", "integer", "numeric", "numeric", "character", "numeric")
+  ),
+  readr_csv = read_csv(tmp_csv, show_col_types = FALSE),
+  check = FALSE,
+  iterations = 2,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Checking for existing solutions in CRAN task views or C++-backed packages (such as reverse dependencies of **[Rcpp](https://www.rcpp.org/)**) often beats hand-tuning base R. Supplying `colClasses` trims `read.csv()` memory from `2.55 MB` to `1.76 MB` and speeds up parsing, while `read_csv()` lowers R memory allocation even further to `1.42 MB`.
+
+### Exercise 5
+
+Sometimes you can save time in a tight loop by bypassing S3 method dispatch, though the payoff depends heavily on input size. Replace the code in that chunk to define `air <- flights$air_time[!is.na(flights$air_time)]` and `air_100 <- air[1:100]`, benchmark `mean()`, `mean.default()`, and `.Internal(mean())` on both vectors with `min_time = 0.03` and `filter_gc = FALSE`, and return a 3-row tibble reporting `call`, `ratio_n100` (median time divided by `.Internal(mean(air_100))`, rounded to 1 decimal place), and `ratio_n327k` (median time divided by `.Internal(mean(air))`, rounded to 2 decimal places). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-5
+#| echo: false
+learnr2::question(
+  "Sometimes you can save time in a tight loop by bypassing S3 method dispatch, though the payoff depends heavily on input size. Replace the code in that chunk to define air <- flights$air_time[!is.na(flights$air_time)] and air_100 <- air[1:100], benchmark mean(), mean.default(), and .Internal(mean()) on both vectors with min_time = 0.03 and filter_gc = FALSE, and return a 3-row tibble reporting call, ratio_n100 (median time divided by .Internal(mean(air_100)), rounded to 1 decimal place), and ratio_n327k (median time divided by .Internal(mean(air)), rounded to 2 decimal places). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-5-answer
+#| echo: true
+air <- flights$air_time[!is.na(flights$air_time)]
+air_100 <- air[1:100]
+
+bm_100 <- bench::mark(
+  mean(air_100),
+  mean.default(air_100),
+  .Internal(mean(air_100)),
+  min_time = 0.03,
+  filter_gc = FALSE
+)
+bm_all <- bench::mark(
+  mean(air),
+  mean.default(air),
+  .Internal(mean(air)),
+  min_time = 0.03,
+  filter_gc = FALSE
+)
+
+tibble(
+  call = c("mean(x)", "mean.default(x)", ".Internal(mean(x))"),
+  ratio_n100 = round(as.numeric(bm_100$median) / as.numeric(bm_100$median[3]), 1),
+  ratio_n327k = round(as.numeric(bm_all$median) / as.numeric(bm_all$median[3]), 2)
+)
+```
+
+###
+
+Calling `mean.default()` or `.Internal(mean())` buys speed at the cost of safety because `.Internal()` skips input checking and `NA` handling. That shortcut is several times faster on 100 values where S3 dispatch dominates, yet on all 327,346 flights `ratio_n327k` sits right near `1.00` because summing the vector dwarfs finding the method.
+
+### Exercise 6
+
+Strong assumptions about your input unlock much larger gains when a base R function is built for generality rather than speed. Replace the code in that chunk to set `set.seed(1)`, build `l <- setNames(lapply(1:26, \(i) runif(1e3)), letters)`, define `quickdf(l)` so it sets `class(l) <- "data.frame"` and `attr(l, "row.names") <- .set_row_names(length(l[[1]]))` before returning `l`, benchmark `as.data.frame(l)` against `quickdf(l)` (`min_time = 0.05, filter_gc = FALSE`), and also inspect `bad_df <- quickdf(list(x = 1, y = 1:2))` via a one-row tibble with `nrow_reported = nrow(bad_df)`, `len_x = length(bad_df$x)`, and `len_y = length(bad_df$y)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-6
+#| echo: false
+learnr2::question(
+  "Strong assumptions about your input unlock much larger gains when a base R function is built for generality rather than speed. Replace the code in that chunk to set set.seed(1), build l <- setNames(lapply(1:26, \\(i) runif(1e3)), letters), define quickdf(l) so it sets class(l) <- \"data.frame\" and attr(l, \"row.names\") <- .set_row_names(length(l[[1]])) before returning l, benchmark as.data.frame(l) against quickdf(l) (min_time = 0.05, filter_gc = FALSE), and also inspect bad_df <- quickdf(list(x = 1, y = 1:2)) via a one-row tibble with nrow_reported = nrow(bad_df), len_x = length(bad_df$x), and len_y = length(bad_df$y). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-6-answer
+#| echo: true
+set.seed(1)
+l <- setNames(lapply(1:26, \(i) runif(1e3)), letters)
+
+quickdf <- function(l) {
+  class(l) <- "data.frame"
+  attr(l, "row.names") <- .set_row_names(length(l[[1]]))
+  l
+}
+
+bench::mark(
+  as.data.frame(l),
+  quickdf(l),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+
+bad_df <- quickdf(list(x = 1, y = 1:2))
+tibble(
+  nrow_reported = nrow(bad_df),
+  len_x = length(bad_df$x),
+  len_y = length(bad_df$y)
+)
+```
+
+###
+
+`as.data.frame()` coerces each of the 26 elements into a separate data frame and binds them together (`37.2 KB`), whereas `quickdf()` attaches class and row-name attributes in place (`512 B`) and runs roughly 100 times faster. That speed comes with a sharp edge: passing unequal vectors produces a corrupt data frame whose `nrow()` reports `1` even though `y` has length `2`.
+
+### Exercise 7
+
+Now apply that source-trimming strategy to linear regression, where `lm()` parses formulas, builds a model frame, checks contrasts, and formats diagnostics on every call. Replace the code in that chunk to filter `fl_complete <- flights |> filter(!is.na(air_time), !is.na(distance))`, set `set.seed(1)`, draw `i1 <- sample.int(nrow(fl_complete), 200, replace = TRUE)`, fit `air_time` on `distance` for those 200 flights using `lm()`, `lm.fit()`, and `.lm.fit()`, and return a 3-row tibble with `fitter`, `slope` (rounded to 6 decimal places), and `bytes = as.numeric(obj_size(...))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-7
+#| echo: false
+learnr2::question(
+  "Now apply that source-trimming strategy to linear regression, where lm() parses formulas, builds a model frame, checks contrasts, and formats diagnostics on every call. Replace the code in that chunk to filter fl_complete <- flights |> filter(!is.na(air_time), !is.na(distance)), set set.seed(1), draw i1 <- sample.int(nrow(fl_complete), 200, replace = TRUE), fit air_time on distance for those 200 flights using lm(), lm.fit(), and .lm.fit(), and return a 3-row tibble with fitter, slope (rounded to 6 decimal places), and bytes = as.numeric(obj_size(...)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-7-answer
+#| echo: true
+fl_complete <- flights |>
+  filter(!is.na(air_time), !is.na(distance))
+
+set.seed(1)
+i1 <- sample.int(nrow(fl_complete), 200, replace = TRUE)
+d1 <- fl_complete$distance[i1]
+t1 <- fl_complete$air_time[i1]
+X1 <- cbind(1, d1)
+
+m_lm <- lm(t1 ~ d1)
+m_fit <- lm.fit(X1, t1)
+m_dot <- .lm.fit(X1, t1)
+
+tibble(
+  fitter = c("lm()", "lm.fit()", ".lm.fit()"),
+  slope = round(c(coef(m_lm)[[2]], m_fit$coefficients[[2]], m_dot$coefficients[[2]]), 6),
+  bytes = c(as.numeric(obj_size(m_lm)), as.numeric(obj_size(m_fit)), as.numeric(obj_size(m_dot)))
+)
+```
+
+###
+
+All three fitters recover the exact same slope (`0.125027` minutes per mile, or `12.5` minutes per 100 miles), yet each fitted object shrinks from `23,080` bytes in `lm()` to `12,104` bytes in `lm.fit()` and `8,048` bytes in bare-bones `.lm.fit()`. When you only need the slope across 1,000 bootstrap resamples, building 1,000 full `lm` model frames is pure wasted work.
+
+### Exercise 8
+
+Replace the code in that chunk to draw 1,000 bootstrap resamples of 200 flights (`set.seed(1)`, `boot_idx <- matrix(sample.int(nrow(fl_complete), 200 * 1000, replace = TRUE), nrow = 200, ncol = 1000)`) and write a matrix-centred ordinary least squares function `slopes_col_ols()` using `colMeans()` and `colSums()` to compute all 1,000 slopes at once. Check `all.equal()` against `.lm.fit()` over all 1,000 resamples, and report the 2.5%, 50%, and 97.5% quantiles of `100 * s_ols` (minutes of flight time per 100 miles, rounded to 2 decimal places). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to draw 1,000 bootstrap resamples of 200 flights (set.seed(1), boot_idx <- matrix(sample.int(nrow(fl_complete), 200 * 1000, replace = TRUE), nrow = 200, ncol = 1000)) and write a matrix-centred ordinary least squares function slopes_col_ols() using colMeans() and colSums() to compute all 1,000 slopes at once. Check all.equal() against .lm.fit() over all 1,000 resamples, and report the 2.5%, 50%, and 97.5% quantiles of 100 * s_ols (minutes of flight time per 100 miles, rounded to 2 decimal places). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-8-answer
+#| echo: true
+fl_complete <- flights |>
+  filter(!is.na(air_time), !is.na(distance))
+d_vec <- fl_complete$distance
+t_vec <- fl_complete$air_time
+
+set.seed(1)
+boot_idx <- matrix(sample.int(nrow(fl_complete), 200 * 1000, replace = TRUE), nrow = 200, ncol = 1000)
+
+slopes_dot_lm_fit <- function() {
+  X <- cbind(1, numeric(200))
+  vapply(1:1000, \(j) {
+    idx <- boot_idx[, j]
+    X[, 2] <- d_vec[idx]
+    .lm.fit(X, t_vec[idx])$coefficients[[2]]
+  }, numeric(1))
+}
+
+slopes_col_ols <- function() {
+  D <- matrix(d_vec[boot_idx], nrow = 200)
+  Y <- matrix(t_vec[boot_idx], nrow = 200)
+  Dc <- D - rep(colMeans(D), each = 200)
+  Yc <- Y - rep(colMeans(Y), each = 200)
+  colSums(Dc * Yc) / colSums(Dc^2)
+}
+
+s_dot <- slopes_dot_lm_fit()
+s_ols <- slopes_col_ols()
+
+tibble(
+  equal = isTRUE(all.equal(s_dot, s_ols)),
+  q025 = round(quantile(100 * s_ols, 0.025), 2),
+  median = round(quantile(100 * s_ols, 0.50), 2),
+  q975 = round(quantile(100 * s_ols, 0.975), 2)
+)
+```
+
+###
+
+Even QR decomposition in `.lm.fit()` does more work than simple bivariate regression requires, because `colSums(Dc * Yc) / colSums(Dc^2)` computes all 1,000 slopes simultaneously (`equal` is `TRUE`). Across 1,000 resamples of 200 flights, every extra 100 miles adds a median of `12.63` minutes in the air (95% bootstrap interval `12.29` to `12.95` minutes, or about 475 mph).
+
+### Exercise 9
+
+Update that chunk to define all four 1,000-regression functions (`slopes_lm()`, `slopes_lm_fit()`, `slopes_dot_lm_fit()`, and `slopes_col_ols()`), save their comparison in `reg_bm <- bench::mark(..., iterations = 1, filter_gc = FALSE)`, and print a summary tibble with `method`, `median_ms` (milliseconds, rounded to 1 decimal place), `mem_mb` (`as.numeric(mem_alloc) / 1e6`, rounded to 1 decimal place), and `speedup` relative to `slopes_lm()` (rounded to 1 decimal place). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-9
+#| echo: false
+learnr2::question(
+  "Update that chunk to define all four 1,000-regression functions (slopes_lm(), slopes_lm_fit(), slopes_dot_lm_fit(), and slopes_col_ols()), save their comparison in reg_bm <- bench::mark(..., iterations = 1, filter_gc = FALSE), and print a summary tibble with method, median_ms (milliseconds, rounded to 1 decimal place), mem_mb (as.numeric(mem_alloc) / 1e6, rounded to 1 decimal place), and speedup relative to slopes_lm() (rounded to 1 decimal place). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-9-answer
+#| echo: true
+fl_complete <- flights |>
+  filter(!is.na(air_time), !is.na(distance))
+d_vec <- fl_complete$distance
+t_vec <- fl_complete$air_time
+
+set.seed(1)
+boot_idx <- matrix(sample.int(nrow(fl_complete), 200 * 1000, replace = TRUE), nrow = 200, ncol = 1000)
+
+slopes_lm <- function() {
+  vapply(1:1000, \(j) {
+    idx <- boot_idx[, j]
+    coef(lm(t_vec[idx] ~ d_vec[idx]))[[2]]
+  }, numeric(1))
+}
+
+slopes_lm_fit <- function() {
+  X <- cbind(1, numeric(200))
+  vapply(1:1000, \(j) {
+    idx <- boot_idx[, j]
+    X[, 2] <- d_vec[idx]
+    lm.fit(X, t_vec[idx])$coefficients[[2]]
+  }, numeric(1))
+}
+
+slopes_dot_lm_fit <- function() {
+  X <- cbind(1, numeric(200))
+  vapply(1:1000, \(j) {
+    idx <- boot_idx[, j]
+    X[, 2] <- d_vec[idx]
+    .lm.fit(X, t_vec[idx])$coefficients[[2]]
+  }, numeric(1))
+}
+
+slopes_col_ols <- function() {
+  D <- matrix(d_vec[boot_idx], nrow = 200)
+  Y <- matrix(t_vec[boot_idx], nrow = 200)
+  Dc <- D - rep(colMeans(D), each = 200)
+  Yc <- Y - rep(colMeans(Y), each = 200)
+  colSums(Dc * Yc) / colSums(Dc^2)
+}
+
+reg_bm <- bench::mark(
+  lm = slopes_lm(),
+  lm_fit = slopes_lm_fit(),
+  dot_lm_fit = slopes_dot_lm_fit(),
+  col_ols = slopes_col_ols(),
+  iterations = 1,
+  filter_gc = FALSE
+)
+
+tibble(
+  method = as.character(reg_bm$expression),
+  median_ms = round(as.numeric(reg_bm$median) * 1000, 1),
+  mem_mb = round(as.numeric(reg_bm$mem_alloc) / 1e6, 1),
+  speedup = round(as.numeric(reg_bm$median[1]) / as.numeric(reg_bm$median), 1)
+)
+```
+
+###
+
+`bench::mark()` confirms that all four functions produce identical 1,000-element slope vectors while memory allocation falls steadily from `28.2 MB` in `lm()` to `22.3 MB` in `lm.fit()`, `17.3 MB` in `.lm.fit()`, and `12.9 MB` in `slopes_col_ols()`. Stripping formula and model-frame overhead yields roughly a 10x speedup with `lm.fit()`, over 25x with `.lm.fit()`, and nearly 100x with `colMeans()` and `colSums()`.
+
+### Exercise 10
+
+Delete the `tibble(...)` summary at the bottom of your `reg_bm` chunk so that chunk silently stores `reg_bm`. Below it, start a new chunk that computes `speedup = as.numeric(reg_bm$median[1]) / as.numeric(reg_bm$median)` for each `method` and plots `speedup` on the x-axis against `fct_reorder(method, speedup)` from **[forcats](https://forcats.tidyverse.org/)** on the y-axis with `geom_col()` in **[ggplot2](https://ggplot2.tidyverse.org/)**. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: doing-as-little-as-possible-10
+#| echo: false
+learnr2::question(
+  "Delete the tibble(...) summary at the bottom of your reg_bm chunk so that chunk silently stores reg_bm. Below it, start a new chunk that computes speedup = as.numeric(reg_bm$median[1]) / as.numeric(reg_bm$median) for each method and plots speedup on the x-axis against fct_reorder(method, speedup) from forcats on the y-axis with geom_col() in ggplot2. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-10-answer
+#| echo: true
+#| fig-alt: "Horizontal bar chart of speedup factor relative to lm() across four regression implementations for 1,000 bootstrap samples. lm sits near 1 on the far left, lm_fit extends to roughly 10, dot_lm_fit extends past 25, and col_ols stretches widest near 90."
+tibble(
+  method = as.character(reg_bm$expression),
+  speedup = as.numeric(reg_bm$median[1]) / as.numeric(reg_bm$median)
+) |>
+  ggplot(aes(x = speedup, y = fct_reorder(method, speedup))) +
+  geom_col()
+```
+
+###
+
+Each bar visualises how much redundant machinery disappeared at that step, jumping from `1x` for formula-based `lm()` to roughly `10x` for `lm.fit()`, over `25x` for `.lm.fit()`, and near `90x` for matrix `colMeans()` and `colSums()`. Code-token labels on the y-axis and unitless numbers on the x-axis still leave the reader guessing what was benchmarked and how much memory each step saved.
+
+### Exercise 11
+
+Improve the plot. Replace those code tokens with readable method labels that include each step's exact memory footprint (`"lm(y ~ x) [28.2 MB]"`, `"lm.fit(X, y) [22.3 MB]"`, `".lm.fit(X, y) [17.3 MB]"`, and `"Matrix colMeans/colSums [12.9 MB]"`), format the x-axis with `scales::label_number(suffix = "x")` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: doing-as-little-as-possible-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Replace those code tokens with readable method labels that include each step's exact memory footprint (\"lm(y ~ x) [28.2 MB]\", \"lm.fit(X, y) [22.3 MB]\", \".lm.fit(X, y) [17.3 MB]\", and \"Matrix colMeans/colSums [12.9 MB]\"), format the x-axis with scales::label_number(suffix = \"x\") from scales, and add theme_minimal(), a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: doing-as-little-as-possible-11-answer
+#| echo: true
+#| fig-alt: "Polished horizontal bar chart titled Speedup Across 1,000 Bootstrap Flight Regressions. Four labelled bars show lm(y ~ x) [28.2 MB] at 1x, lm.fit(X, y) [22.3 MB] near 10x, .lm.fit(X, y) [17.3 MB] past 25x, and Matrix colMeans/colSums [12.9 MB] near 90x."
+tibble(
+  method = c(
+    "lm(y ~ x) [28.2 MB]",
+    "lm.fit(X, y) [22.3 MB]",
+    ".lm.fit(X, y) [17.3 MB]",
+    "Matrix colMeans/colSums [12.9 MB]"
+  ),
+  speedup = as.numeric(reg_bm$median[1]) / as.numeric(reg_bm$median)
+) |>
+  mutate(method = fct_reorder(method, speedup)) |>
+  ggplot(aes(x = speedup, y = method)) +
+  geom_col(fill = "#2b6cb0", width = 0.65) +
+  scale_x_continuous(labels = scales::label_number(suffix = "x")) +
+  theme_minimal() +
+  labs(
+    title = "Speedup Across 1,000 Bootstrap Flight Regressions",
+    subtitle = "Dropping formula parsing, QR overhead, and R loops cuts memory from 28.2 MB to 12.9 MB\nand speeds up 1,000 slope estimates nearly 90-fold",
+    x = "Speedup relative to lm(y ~ x)",
+    y = NULL,
+    caption = "Source: nycflights13 package (1,000 resamples of n = 200 complete flights), timed with bench::mark()"
+  )
+```
+
+###
+
+Pairing speed ratios on the x-axis with deterministic byte allocations in the y-axis labels shows why doing less work pays twice: fewer temporary objects and far fewer R function calls. Every single approach passed `bench::mark()`'s automatic equality check before we ever plotted its speed.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Benchmark 1,000 flight regressions by doing less work
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: doing-as-little-as-possible-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Benchmark 1,000 flight regressions by doing less work In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c41e2b (HEAD -> main, origin/main) Benchmark 1,000 flight regressions by doing less work
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Recording every tested approach in version control preserves even intermediate steps like `lm.fit()` and `.lm.fit()` that remain useful when a future problem has multiple predictors and still needs a full QR decomposition.
+
+## Vectorising and avoiding copies
+
+Vectorising code means taking a whole-object approach whose inner loops run in C or BLAS rather than R, while avoiding repeated allocations that copy growing objects in loops. This topic tests vectorised subsetting, binning, matrix algebra, and copy-in-loop traps before combining every idea in the chapter to accelerate 1,000 two-sample t-tests roughly a thousandfold.
+
+### Exercise 1
+
+Start a new chunk that builds a 3-column logical matrix `delay_mat <- cbind(dep = flights$dep_delay > 60, arr = flights$arr_delay > 60, long = flights$air_time > 300)`, replaces all missing values in one vectorised step (`delay_mat[is.na(delay_mat)] <- FALSE`), defines `rowAny <- function(x) rowSums(x) > 0` and `rowAll <- function(x) rowSums(x) == ncol(x)`, prints `tibble(any_three = sum(rowAny(delay_mat)), all_three = sum(rowAll(delay_mat)))`, and benchmarks `apply(delay_mat[1:50000, ], 1, any)` against `rowAny(delay_mat[1:50000, ])` (`min_time = 0.05, filter_gc = FALSE`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that builds a 3-column logical matrix delay_mat <- cbind(dep = flights$dep_delay > 60, arr = flights$arr_delay > 60, long = flights$air_time > 300), replaces all missing values in one vectorised step (delay_mat[is.na(delay_mat)] <- FALSE), defines rowAny <- function(x) rowSums(x) > 0 and rowAll <- function(x) rowSums(x) == ncol(x), prints tibble(any_three = sum(rowAny(delay_mat)), all_three = sum(rowAll(delay_mat))), and benchmarks apply(delay_mat[1:50000, ], 1, any) against rowAny(delay_mat[1:50000, ]) (min_time = 0.05, filter_gc = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-1-answer
+#| echo: true
+delay_mat <- cbind(
+  dep = flights$dep_delay > 60,
+  arr = flights$arr_delay > 60,
+  long = flights$air_time > 300
+)
+delay_mat[is.na(delay_mat)] <- FALSE
+
+rowAny <- function(x) rowSums(x) > 0
+rowAll <- function(x) rowSums(x) == ncol(x)
+
+tibble(
+  any_three = sum(rowAny(delay_mat)),
+  all_three = sum(rowAll(delay_mat))
+)
+
+bench::mark(
+  apply_any = apply(delay_mat[1:50000, ], 1, any),
+  row_any = rowAny(delay_mat[1:50000, ]),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Vectorisation means finding the existing R function implemented in C that most closely matches your problem, such as building `rowAny()` and `rowAll()` out of `rowSums()`. Across all 336,776 flights, `71,893` hit at least one of the three thresholds and `2,161` hit all three, with `rowAny()` running dozens of times faster than `apply(..., 1, any)` on 50,000 rows (`1.34 MB` vs `2.29 MB`).
+
+### Exercise 2
+
+When converting continuous values into discrete bins, `cut()` builds formatted interval labels unless told otherwise, whereas `findInterval()` returns integer bin indices directly from C. Replace the code in that chunk to verify `identical(cut(flights$distance, c(0, 500, 1500, 3000, Inf), labels = FALSE), findInterval(flights$distance, c(500, 1500, 3000), left.open = TRUE) + 1L)` and benchmark `cut(flights$distance, c(0, 500, 1500, 3000, Inf))`, `cut(..., labels = FALSE)`, and `findInterval(..., left.open = TRUE) + 1L` (`check = FALSE, min_time = 0.05, filter_gc = FALSE`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-2
+#| echo: false
+learnr2::question(
+  "When converting continuous values into discrete bins, cut() builds formatted interval labels unless told otherwise, whereas findInterval() returns integer bin indices directly from C. Replace the code in that chunk to verify identical(cut(flights$distance, c(0, 500, 1500, 3000, Inf), labels = FALSE), findInterval(flights$distance, c(500, 1500, 3000), left.open = TRUE) + 1L) and benchmark cut(flights$distance, c(0, 500, 1500, 3000, Inf)), cut(..., labels = FALSE), and findInterval(..., left.open = TRUE) + 1L (check = FALSE, min_time = 0.05, filter_gc = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-2-answer
+#| echo: true
+breaks_d <- c(0, 500, 1500, 3000, Inf)
+inner_d <- c(500, 1500, 3000)
+
+identical(
+  cut(flights$distance, breaks_d, labels = FALSE),
+  findInterval(flights$distance, inner_d, left.open = TRUE) + 1L
+)
+
+bench::mark(
+  cut_labels = cut(flights$distance, breaks_d),
+  cut_int = cut(flights$distance, breaks_d, labels = FALSE),
+  find_interval = findInterval(flights$distance, inner_d, left.open = TRUE) + 1L,
+  check = FALSE,
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Reading the "See Also" section of `?cut` leads straight to `findInterval()`, which produces the exact same four distance tiers (`TRUE`). Skipping factor-label generation drops memory allocation across the 336,776 flights by three-quarters, from `5.20 MB` in `cut()` to `1.28 MB` with `labels = FALSE` and `1.29 MB` in `findInterval()`.
+
+### Exercise 3
+
+Matrix algebra delegates inner loops to tuned external BLAS libraries without allocating temporary element-wise product vectors. Replace the code in that chunk to compute a weighted mean of non-missing flight distances (`d_vec <- flights$distance[!is.na(flights$air_time)]`, `w <- flights$air_time[!is.na(flights$air_time)] / sum(flights$air_time[!is.na(flights$air_time)])`), print `round(as.numeric(crossprod(d_vec, w)), 1)`, and benchmark `naive_sum = sum(d_vec * w)` against `blas_crossprod = as.numeric(crossprod(d_vec, w))` (`min_time = 0.05, filter_gc = FALSE`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-3
+#| echo: false
+learnr2::question(
+  "Matrix algebra delegates inner loops to tuned external BLAS libraries without allocating temporary element-wise product vectors. Replace the code in that chunk to compute a weighted mean of non-missing flight distances (d_vec <- flights$distance[!is.na(flights$air_time)], w <- flights$air_time[!is.na(flights$air_time)] / sum(flights$air_time[!is.na(flights$air_time)])), print round(as.numeric(crossprod(d_vec, w)), 1), and benchmark naive_sum = sum(d_vec * w) against blas_crossprod = as.numeric(crossprod(d_vec, w)) (min_time = 0.05, filter_gc = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-3-answer
+#| echo: true
+keep <- !is.na(flights$air_time)
+d_vec <- flights$distance[keep]
+w <- flights$air_time[keep] / sum(flights$air_time[keep])
+
+round(as.numeric(crossprod(d_vec, w)), 1)
+
+bench::mark(
+  naive_sum = sum(d_vec * w),
+  blas_crossprod = as.numeric(crossprod(d_vec, w)),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Weighting each flight by its time in the air lifts the mean distance across the 327,346 completed flights to `1,499.7` miles (up from `1,040` miles unweighted, since cross-country flights stay airborne far longer). Evaluating `sum(d_vec * w)` allocates `2.50 MB` for the intermediate product vector `d_vec * w`, whereas `crossprod()` accumulates the dot product inside BLAS with `0 B` of vector allocation and runs about three times faster.
+
+### Exercise 4
+
+Vectorisation has one real downside: predicting how an operation will scale is harder because C internals can switch algorithms above a threshold size. Replace the code in that chunk to set `set.seed(1)`, build `lookup <- setNames(as.list(sample(100, 26)), letters)` along with `x1 <- "j"`, `x10 <- sample(letters, 10)`, and `x100 <- sample(letters, 100, replace = TRUE)`, store `bm_lookup <- bench::mark(n1 = lookup[x1], n10 = lookup[x10], n100 = lookup[x100], check = FALSE, min_time = 0.05, filter_gc = FALSE)`, and print `bm_lookup |> select(expression, median, mem_alloc)` followed by `round(as.numeric(bm_lookup$median[3]) / as.numeric(bm_lookup$median[1]), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-4
+#| echo: false
+learnr2::question(
+  "Vectorisation has one real downside: predicting how an operation will scale is harder because C internals can switch algorithms above a threshold size. Replace the code in that chunk to set set.seed(1), build lookup <- setNames(as.list(sample(100, 26)), letters) along with x1 <- \"j\", x10 <- sample(letters, 10), and x100 <- sample(letters, 100, replace = TRUE), store bm_lookup <- bench::mark(n1 = lookup[x1], n10 = lookup[x10], n100 = lookup[x100], check = FALSE, min_time = 0.05, filter_gc = FALSE), and print bm_lookup |> select(expression, median, mem_alloc) followed by round(as.numeric(bm_lookup$median[3]) / as.numeric(bm_lookup$median[1]), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-4-answer
+#| echo: true
+set.seed(1)
+lookup <- setNames(as.list(sample(100, 26)), letters)
+x1 <- "j"
+x10 <- sample(letters, 10)
+x100 <- sample(letters, 100, replace = TRUE)
+
+bm_lookup <- bench::mark(
+  n1 = lookup[x1],
+  n10 = lookup[x10],
+  n100 = lookup[x100],
+  check = FALSE,
+  min_time = 0.05,
+  filter_gc = FALSE
+)
+
+bm_lookup |> select(expression, median, mem_alloc)
+round(as.numeric(bm_lookup$median[3]) / as.numeric(bm_lookup$median[1]), 1)
+```
+
+###
+
+You might expect looking up 100 named elements to take 100 times as long as looking up 1, yet `lookup[x100]` takes well under 10 times as long as `lookup[x1]`. Once the index vector crosses a threshold size, R's internal subsetting code pays a small setup cost (`3.47 KB`) to switch to a lookup strategy that scales much better.
+
+### Exercise 5
+
+A pernicious source of slow R code is growing an object in a loop with `c()`, `append()`, `cbind()`, `rbind()`, or `paste0()`. Replace the code in that chunk to set `set.seed(1)`, generate `strings10` and `strings100` (10 and 100 random 50-letter strings), define `collapse_loop(xs)` to initialise `out <- ""` and loop `for (x in xs) out <- paste0(out, x)` before returning `out`, and benchmark `loop10 = collapse_loop(strings10)`, `loop100 = collapse_loop(strings100)`, `vec10 = paste(strings10, collapse = "")`, and `vec100 = paste(strings100, collapse = "")` (`check = FALSE, min_time = 0.05, filter_gc = FALSE`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-5
+#| echo: false
+learnr2::question(
+  "A pernicious source of slow R code is growing an object in a loop with c(), append(), cbind(), rbind(), or paste0(). Replace the code in that chunk to set set.seed(1), generate strings10 and strings100 (10 and 100 random 50-letter strings), define collapse_loop(xs) to initialise out <- \"\" and loop for (x in xs) out <- paste0(out, x) before returning out, and benchmark loop10 = collapse_loop(strings10), loop100 = collapse_loop(strings100), vec10 = paste(strings10, collapse = \"\"), and vec100 = paste(strings100, collapse = \"\") (check = FALSE, min_time = 0.05, filter_gc = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-5-answer
+#| echo: true
+set.seed(1)
+random_string <- function() {
+  paste(sample(letters, 50, replace = TRUE), collapse = "")
+}
+strings10 <- replicate(10, random_string())
+strings100 <- replicate(100, random_string())
+
+collapse_loop <- function(xs) {
+  out <- ""
+  for (x in xs) {
+    out <- paste0(out, x)
+  }
+  out
+}
+
+bench::mark(
+  loop10 = collapse_loop(strings10),
+  loop100 = collapse_loop(strings100),
+  vec10 = paste(strings10, collapse = ""),
+  vec100 = paste(strings100, collapse = ""),
+  check = FALSE,
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Whenever `paste0()` grows `out` inside a loop, R allocates space for a bigger string and copies every character accumulated so far, landing in Circle 2 of Patrick Burns's *The R Inferno*. Scaling from 10 strings to 100 strings balloons loop allocations from `14 KB` to `252 KB` and slows `collapse_loop()` roughly 20-fold, whereas single-pass `paste(..., collapse = "")` allocates `848 B` for all 100 strings.
+
+### Exercise 6
+
+Test the exact same copy trap when accumulating a 365-row daily table from `flights`. Replace the code in that chunk to pre-compute the 365 daily mean departure delays `daily_means <- flights |> summarize(m = mean(dep_delay, na.rm = TRUE), .by = c(month, day)) |> pull(m)`, then benchmark `rbind_loop` (growing `out <- NULL` with `out <- rbind(out, data.frame(day = i, mean_delay = daily_means[i]))` over `1:365`) against `direct_df = data.frame(day = 1:365, mean_delay = daily_means)` (`min_time = 0.05, filter_gc = FALSE`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-6
+#| echo: false
+learnr2::question(
+  "Test the exact same copy trap when accumulating a 365-row daily table from flights. Replace the code in that chunk to pre-compute the 365 daily mean departure delays daily_means <- flights |> summarize(m = mean(dep_delay, na.rm = TRUE), .by = c(month, day)) |> pull(m), then benchmark rbind_loop (growing out <- NULL with out <- rbind(out, data.frame(day = i, mean_delay = daily_means[i])) over 1:365) against direct_df = data.frame(day = 1:365, mean_delay = daily_means) (min_time = 0.05, filter_gc = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-6-answer
+#| echo: true
+daily_means <- flights |>
+  summarize(m = mean(dep_delay, na.rm = TRUE), .by = c(month, day)) |>
+  pull(m)
+
+grow_rbind <- function(vals) {
+  out <- NULL
+  for (i in seq_along(vals)) {
+    out <- rbind(out, data.frame(day = i, mean_delay = vals[i]))
+  }
+  out
+}
+
+bench::mark(
+  rbind_loop = grow_rbind(daily_means),
+  direct_df = data.frame(day = seq_along(daily_means), mean_delay = daily_means),
+  min_time = 0.05,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Appending 365 one-row data frames with `rbind()` copies rows $1 + 2 + \dots + 365 = 66{,}795$ times, burning megabytes of transient allocations and running hundreds of times slower than constructing the 365-row `data.frame()` in a single allocation.
+
+### Exercise 7
+
+Now pull every technique in Chapter 24 together into the `t.test()` case study: 1,000 experiments (rows), each measuring 50 individuals split evenly into group 1 (`1:25`) and group 2 (`26:50`). Replace the code in that chunk to set `set.seed(1)`, generate `m <- 1000`, `n <- 50`, `X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m)`, and `grp <- rep(1:2, each = n / 2)`, compute the 1,000 Welch t-statistics using `map_dbl()` from **[purrr](https://purrr.tidyverse.org/)** first with the formula interface (`t.test(X[i, ] ~ grp)$statistic`) and then with two vectors (`t.test(X[i, grp == 1], X[i, grp == 2])$statistic`), and confirm `all.equal(t_form, t1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-7
+#| echo: false
+learnr2::question(
+  "Now pull every technique in Chapter 24 together into the t.test() case study: 1,000 experiments (rows), each measuring 50 individuals split evenly into group 1 (1:25) and group 2 (26:50). Replace the code in that chunk to set set.seed(1), generate m <- 1000, n <- 50, X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m), and grp <- rep(1:2, each = n / 2), compute the 1,000 Welch t-statistics using map_dbl() from purrr first with the formula interface (t.test(X[i, ] ~ grp)$statistic) and then with two vectors (t.test(X[i, grp == 1], X[i, grp == 2])$statistic), and confirm all.equal(t_form, t1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-7-answer
+#| echo: true
+set.seed(1)
+m <- 1000
+n <- 50
+X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m)
+grp <- rep(1:2, each = n / 2)
+
+t_form <- map_dbl(1:m, \(i) unname(t.test(X[i, ] ~ grp)$statistic))
+compT <- function(i) {
+  unname(t.test(X[i, grp == 1], X[i, grp == 2])$statistic)
+}
+t1 <- map_dbl(1:m, compT)
+
+all.equal(t_form, t1)
+```
+
+###
+
+Both interfaces return the exact same 1,000 Welch t-statistics (`TRUE`), yet `t.test(X[i, ] ~ grp)` builds a model frame from the formula on every single row before handing two numeric vectors to `t.test.default()`. Switching to the two-vector interface eliminates all 1,000 formula-parsing calls immediately.
+
+### Exercise 8
+
+Inspecting `stats:::t.test.default` reveals that it also computes degrees of freedom, a p-value, a confidence interval, and formatted `"htest"` strings that we immediately discard. Update that chunk by adding `my_t(x, grp)` to compute only group means, sample sizes, variances, and `(g1$m - g2$m) / sqrt(g1$var / g1$n + g2$var / g2$n)`, map it across `1:m` to produce `t2`, and verify `all.equal(t1, t2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-8
+#| echo: false
+learnr2::question(
+  "Inspecting stats:::t.test.default reveals that it also computes degrees of freedom, a p-value, a confidence interval, and formatted \"htest\" strings that we immediately discard. Update that chunk by adding my_t(x, grp) to compute only group means, sample sizes, variances, and (g1$m - g2$m) / sqrt(g1$var / g1$n + g2$var / g2$n), map it across 1:m to produce t2, and verify all.equal(t1, t2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-8-answer
+#| echo: true
+set.seed(1)
+m <- 1000
+n <- 50
+X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m)
+grp <- rep(1:2, each = n / 2)
+
+t1 <- map_dbl(1:m, \(i) unname(t.test(X[i, grp == 1], X[i, grp == 2])$statistic))
+
+my_t <- function(x, grp) {
+  t_stat <- function(x) {
+    m <- mean(x)
+    n <- length(x)
+    var <- sum((x - m)^2) / (n - 1)
+    list(m = m, n = n, var = var)
+  }
+  g1 <- t_stat(x[grp == 1])
+  g2 <- t_stat(x[grp == 2])
+  se_total <- sqrt(g1$var / g1$n + g2$var / g2$n)
+  (g1$m - g2$m) / se_total
+}
+
+t2 <- map_dbl(1:m, \(i) my_t(X[i, ], grp))
+all.equal(t1, t2)
+```
+
+###
+
+Stripping `t.test.default()` down to the arithmetic of Welch's statistic preserves exact numerical agreement (`TRUE`) while leaving a simple 12-line helper ready to vectorise.
+
+### Exercise 9
+
+Now vectorise `my_t()` across all 1,000 rows at once by writing `rowtstat(X, grp)`: replace `mean()` with `rowMeans()`, `length()` with `ncol()`, and `sum()` with `rowSums()`. Update that chunk to compute `t3 <- rowtstat(X, grp)`, verify `all.equal(t1, t3)`, and summarize a one-row tibble with `equal`, `min_t` (rounded to 2 decimal places), `max_t` (rounded to 2 decimal places), and `false_positives = sum(abs(t3) > qt(0.975, df = 48))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-9
+#| echo: false
+learnr2::question(
+  "Now vectorise my_t() across all 1,000 rows at once by writing rowtstat(X, grp): replace mean() with rowMeans(), length() with ncol(), and sum() with rowSums(). Update that chunk to compute t3 <- rowtstat(X, grp), verify all.equal(t1, t3), and summarize a one-row tibble with equal, min_t (rounded to 2 decimal places), max_t (rounded to 2 decimal places), and false_positives = sum(abs(t3) > qt(0.975, df = 48)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-9-answer
+#| echo: true
+set.seed(1)
+m <- 1000
+n <- 50
+X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m)
+grp <- rep(1:2, each = n / 2)
+
+t1 <- map_dbl(1:m, \(i) unname(t.test(X[i, grp == 1], X[i, grp == 2])$statistic))
+
+rowtstat <- function(X, grp) {
+  t_stat <- function(X) {
+    m <- rowMeans(X)
+    n <- ncol(X)
+    var <- rowSums((X - m)^2) / (n - 1)
+    list(m = m, n = n, var = var)
+  }
+  g1 <- t_stat(X[, grp == 1])
+  g2 <- t_stat(X[, grp == 2])
+  se_total <- sqrt(g1$var / g1$n + g2$var / g2$n)
+  (g1$m - g2$m) / se_total
+}
+
+t3 <- rowtstat(X, grp)
+
+tibble(
+  equal = isTRUE(all.equal(t1, t3)),
+  min_t = round(min(t3), 2),
+  max_t = round(max(t3), 2),
+  false_positives = sum(abs(t3) > qt(0.975, df = 48))
+)
+```
+
+###
+
+Because R recycles the 1,000-element vector `m` down each column when evaluating `X - m`, swapping three scalar functions for `rowMeans()`, `ncol()`, and `rowSums()` computes all 1,000 Welch t-statistics in C without a single R row loop (`equal` is `TRUE`). Across these 1,000 null experiments where both groups share mean `10` and SD `3`, `t3` spans `-3.11` to `3.21` and `47` tests exceed the 5% two-sided threshold (4.7%, matching the expected 50 false positives).
+
+### Exercise 10
+
+Replace the code in that chunk to encapsulate all four 1,000-test stages (`t_formula()`, `t_two_vec()`, `t_lean()`, and `rowtstat()`), store their benchmark in `ttest_bm <- bench::mark(..., iterations = 1, filter_gc = FALSE)`, and print a 4-row waterfall table with `stage`, `median_ms` (rounded to 2 decimal places), `mem_kb` (`as.numeric(mem_alloc) / 1e3`, rounded to 1 decimal place), and `speedup` relative to `t_formula()` (rounded to 1 decimal place). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to encapsulate all four 1,000-test stages (t_formula(), t_two_vec(), t_lean(), and rowtstat()), store their benchmark in ttest_bm <- bench::mark(..., iterations = 1, filter_gc = FALSE), and print a 4-row waterfall table with stage, median_ms (rounded to 2 decimal places), mem_kb (as.numeric(mem_alloc) / 1e3, rounded to 1 decimal place), and speedup relative to t_formula() (rounded to 1 decimal place). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-10-answer
+#| echo: true
+set.seed(1)
+m <- 1000
+n <- 50
+X <- matrix(rnorm(m * n, mean = 10, sd = 3), nrow = m)
+grp <- rep(1:2, each = n / 2)
+
+t_formula <- function(X, grp) {
+  map_dbl(1:nrow(X), \(i) unname(t.test(X[i, ] ~ grp)$statistic))
+}
+
+t_two_vec <- function(X, grp) {
+  g1 <- grp == 1
+  g2 <- grp == 2
+  map_dbl(1:nrow(X), \(i) unname(t.test(X[i, g1], X[i, g2])$statistic))
+}
+
+my_t <- function(x, grp) {
+  t_stat <- function(x) {
+    m <- mean(x)
+    n <- length(x)
+    var <- sum((x - m)^2) / (n - 1)
+    list(m = m, n = n, var = var)
+  }
+  g1 <- t_stat(x[grp == 1])
+  g2 <- t_stat(x[grp == 2])
+  se_total <- sqrt(g1$var / g1$n + g2$var / g2$n)
+  (g1$m - g2$m) / se_total
+}
+
+t_lean <- function(X, grp) {
+  map_dbl(1:nrow(X), \(i) my_t(X[i, ], grp))
+}
+
+rowtstat <- function(X, grp) {
+  t_stat <- function(X) {
+    m <- rowMeans(X)
+    n <- ncol(X)
+    var <- rowSums((X - m)^2) / (n - 1)
+    list(m = m, n = n, var = var)
+  }
+  g1 <- t_stat(X[, grp == 1])
+  g2 <- t_stat(X[, grp == 2])
+  se_total <- sqrt(g1$var / g1$n + g2$var / g2$n)
+  (g1$m - g2$m) / se_total
+}
+
+ttest_bm <- bench::mark(
+  formula = t_formula(X, grp),
+  two_vectors = t_two_vec(X, grp),
+  lean_scalar = t_lean(X, grp),
+  vectorised = rowtstat(X, grp),
+  iterations = 1,
+  filter_gc = FALSE
+)
+
+tibble(
+  stage = as.character(ttest_bm$expression),
+  median_ms = round(as.numeric(ttest_bm$median) * 1000, 2),
+  mem_kb = round(as.numeric(ttest_bm$mem_alloc) / 1e3, 1),
+  speedup = round(as.numeric(ttest_bm$median[1]) / as.numeric(ttest_bm$median), 1)
+)
+```
+
+###
+
+Each stage compounds the previous gain: dropping formulas speeds up the 1,000 tests roughly 3x to 4x (`4,917.2 KB` down to `1,517.2 KB`), stripping `t.test.default()` overhead in `my_t()` reaches roughly 25x to 35x, and matrix vectorisation in `rowtstat()` cuts memory to `866.2 KB` while accelerating all 1,000 tests roughly 1,000-fold into under a millisecond.
+
+### Exercise 11
+
+Delete the `tibble(...)` summary at the bottom of your `ttest_bm` chunk so that chunk silently stores `ttest_bm`. Below it, start a new chunk that computes `speedup = as.numeric(ttest_bm$median[1]) / as.numeric(ttest_bm$median)` for each `stage` and plots `speedup` on a default linear x-axis against `fct_reorder(stage, speedup)` on the y-axis with `geom_col()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-11
+#| echo: false
+learnr2::question(
+  "Delete the tibble(...) summary at the bottom of your ttest_bm chunk so that chunk silently stores ttest_bm. Below it, start a new chunk that computes speedup = as.numeric(ttest_bm$median[1]) / as.numeric(ttest_bm$median) for each stage and plots speedup on a default linear x-axis against fct_reorder(stage, speedup) on the y-axis with geom_col(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-11-answer
+#| echo: true
+#| fig-alt: "Horizontal bar chart on a linear x-axis of speedup across the four t-test optimisation stages. The vectorised bar stretches all the way across the plot near 1,000, squishing lean_scalar into a short stub near 30 and making two_vectors and formula nearly invisible slivers against 0."
+tibble(
+  stage = as.character(ttest_bm$expression),
+  speedup = as.numeric(ttest_bm$median[1]) / as.numeric(ttest_bm$median)
+) |>
+  ggplot(aes(x = speedup, y = fct_reorder(stage, speedup))) +
+  geom_col()
+```
+
+###
+
+Because `vectorised` reaches roughly `1,000x`, a linear axis squashes `formula` (`1x`), `two_vectors` (~`4x`), and even `lean_scalar` (~`30x`) against the left margin, hiding the multiplicative gains of the first two optimisations. Multiplicative speedups spanning three orders of magnitude belong on a logarithmic scale anchored at `1x`.
+
+### Exercise 12
+
+Improve the plot. Replace raw stage names with clear step labels (`"1. t.test(y ~ grp) formula"`, `"2. t.test(x1, x2) vectors"`, `"3. Lean scalar my_t()"`, and `"4. Vectorised rowtstat()"`), draw segments from `1` to `speedup` with `geom_segment()` and `geom_point()`, place the x-axis on `scale_x_log10()` with breaks at `c(1, 10, 100, 1000)` formatted via `scales::label_comma(suffix = "x")`, and add `theme_minimal()`, a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: vectorising-and-avoiding-copies-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Replace raw stage names with clear step labels (\"1. t.test(y ~ grp) formula\", \"2. t.test(x1, x2) vectors\", \"3. Lean scalar my_t()\", and \"4. Vectorised rowtstat()\"), draw segments from 1 to speedup with geom_segment() and geom_point(), place the x-axis on scale_x_log10() with breaks at c(1, 10, 100, 1000) formatted via scales::label_comma(suffix = \"x\"), and add theme_minimal(), a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: vectorising-and-avoiding-copies-12-answer
+#| echo: true
+#| fig-alt: "Polished horizontal lollipop chart on a base-10 logarithmic x-axis from 1x to 1,000x titled Speedup Waterfall for 1,000 Two-Sample t-Tests. Step 1 sits at 1x, Step 2 extends past 3x, Step 3 reaches around 30x, and Step 4 reaches roughly 1,000x."
+tibble(
+  stage = c(
+    "1. t.test(y ~ grp) formula",
+    "2. t.test(x1, x2) vectors",
+    "3. Lean scalar my_t()",
+    "4. Vectorised rowtstat()"
+  ),
+  speedup = as.numeric(ttest_bm$median[1]) / as.numeric(ttest_bm$median)
+) |>
+  mutate(stage = fct_reorder(stage, speedup)) |>
+  ggplot(aes(x = speedup, y = stage)) +
+  geom_segment(aes(x = 1, xend = speedup, yend = stage), linewidth = 0.8, color = "#2b6cb0") +
+  geom_point(size = 3, color = "#2b6cb0") +
+  scale_x_log10(
+    breaks = c(1, 10, 100, 1000),
+    labels = scales::label_comma(suffix = "x")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Speedup Waterfall for 1,000 Two-Sample t-Tests",
+    subtitle = "Dropping formulas, unneeded p-value output, and R row loops compounds into\na roughly 1,000-fold speedup on a 1,000-by-50 experiment matrix",
+    x = "Speedup over formula baseline (log10 scale)",
+    y = NULL,
+    caption = "Source: Schwender and Muller (2007) simulation (1,000 experiments, n = 50), timed with bench::mark()"
+  )
+```
+
+###
+
+On a base-10 logarithmic axis, equal horizontal steps represent equal multiplicative gains, making each stage's contribution legible: avoiding formula parsing (~3x to 4x), doing less work inside `my_t()` (~8x more), and replacing R row iteration with `rowMeans()` and `rowSums()` (~30x more, compounding near `1,000x`). When a problem resists vectorisation without contorting your code, the next chapter's solution is writing a clean loop in C++ with **Rcpp**.
+
+## Summary
+
+This tutorial covered [Chapter 24: Improving performance](https://adv-r.hadley.nz/perf-improve.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to organise safe benchmarks with **bench**, speed up bottlenecks by doing less work, avoid quadratic copies in loops, and vectorise repeated statistical tests with C-backed matrix operations.
+
+To see the vectorised test-statistic strategy extended to chi-square and Wilcoxon tests, read Holger Schwender and Tina Müller's [*Computing thousands of test statistics simultaneously in R*](https://stat-computing.org/newsletter/issues/scgn-18-1.pdf). For a catalog of R's memory and performance traps, including Circle 2's growing objects, read Patrick Burns's [*The R Inferno*](https://www.burns-stat.com/pages/Tutor/R_inferno.pdf).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/improving-performance/blob/main/analysis.qmd
+```
+
+###
+
+Keeping candidate implementations alongside `bench::mark()` checks in version control ensures that future speedups never silently break numerical results.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/improving-performance/
+```
+
+###
+
+When you ask the R community for help optimising a stubborn bottleneck, bring a self-contained test case that is small enough to run in a second yet large enough to reflect real scaling.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "improving-performance")
+```

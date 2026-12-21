@@ -1,0 +1,1419 @@
+---
+title: "Measuring Performance"
+subtitle: "How sampling profilers expose copy-on-modify bottlenecks that fool developer intuition, and how microbenchmarking separates fixed dispatch overhead from linear scaling across NYC flights."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 23
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(bench)
+invisible(nrow(flights))
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 23: Measuring performance](https://adv-r.hadley.nz/perf-measure.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to find real bottlenecks with R's sampling profiler (`Rprof()` and `summaryRprof()`), diagnose copy-on-modify memory churn and call-stack traps, and compare alternative implementations across input sizes with **[bench](https://bench.r-lib.org/)**.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `measuring-performance`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Measuring Performance"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named measuring-performance. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Measuring Performance\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Before you can make your code faster, you first need to figure out what is making it slow. Even experienced programmers have a hard time identifying bottlenecks by intuition, so you should profile your code on realistic inputs before changing a line.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[lobstr](https://lobstr.r-lib.org/)**, and **bench**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, and bench, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(bench)
+```
+
+###
+
+Once profiling identifies a true bottleneck, you need to experiment carefully with equivalent alternatives. Microbenchmarking with **bench** and memory inspection with **lobstr** let you measure whether a rewrite actually saves time and allocations on real tables like `flights`.
+
+## Profiling
+
+Across programming languages, the primary tool used to understand code performance is the profiler, and R uses a sampling profiler (`Rprof()`) that stops execution every few milliseconds to record the call stack. This topic inspects how `summaryRprof()` attributes time, profiles a three-stage delay pipeline on `flights` from **nycflights13** where developer intuition blames the wrong function, and measures how copy-on-modify scales memory quadratically.
+
+### Exercise 1
+
+In the chapter's nested call example, `f()` pauses for 0.1 s, calls `g()` (which pauses for 0.1 s and calls `h()`), and calls `h()` again (0.1 s). Start a new chunk that writes those exact four 0.1-second `Rprof()` call-stack lines (`"sample.interval=100000"`, `"\"pause\" \"f\" "`, `"\"pause\" \"g\" \"f\" "`, `"\"pause\" \"h\" \"g\" \"f\" "`, `"\"pause\" \"h\" \"f\" "`) to a `tempfile()` with `writeLines()` and prints `summaryRprof(tmp)$by.total`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-1
+#| echo: false
+learnr2::question(
+  "In the chapter's nested call example, f() pauses for 0.1 s, calls g() (which pauses for 0.1 s and calls h()), and calls h() again (0.1 s). Start a new chunk that writes those exact four 0.1-second Rprof() call-stack lines (\"sample.interval=100000\", \"\\\"pause\\\" \\\"f\\\" \", \"\\\"pause\\\" \\\"g\\\" \\\"f\\\" \", \"\\\"pause\\\" \\\"h\\\" \\\"g\\\" \\\"f\\\" \", \"\\\"pause\\\" \\\"h\\\" \\\"f\\\" \") to a tempfile() with writeLines() and prints summaryRprof(tmp)$by.total. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-1-answer
+#| echo: true
+tmp <- tempfile()
+writeLines(
+  c(
+    "sample.interval=100000",
+    '"pause" "f" ',
+    '"pause" "g" "f" ',
+    '"pause" "h" "g" "f" ',
+    '"pause" "h" "f" '
+  ),
+  tmp
+)
+
+summaryRprof(tmp)$by.total
+```
+
+###
+
+Each line in an `Rprof()` log represents one tick of the profiler recorded from right to left, and packages like **[profvis](https://rstudio.github.io/profvis/)** and `summaryRprof()` aggregate hundreds of those ticks into readable summaries. Notice that `h()` and `g()` both show `0.2` seconds (`50%` of `total.time`), not because a single call to `h()` is slower than `0.1` seconds, but because `h()` is called from two places (`f -> g -> h` and `f -> h`).
+
+### Exercise 2
+
+Replace the code in that chunk to test why the chapter avoids `Sys.sleep()` when profiling. Define `burn_cpu()` to run four passes of `x <- sqrt(x) + 1` over `x <- seq_len(2e6)` and return `sum(x)`, and define `sleep_and_work()` to call `Sys.sleep(0.05)` followed by `burn_cpu()`. Call `burn_cpu()` once to warm up R's bytecode compiler, then profile `sleep_and_work()` between `Rprof(tmp, interval = 0.01)` and `Rprof(NULL)`, store `prof <- summaryRprof(tmp)$by.total`, and return a one-row tibble with `sleep_recorded = any(grepl("Sys.sleep", rownames(prof)))` and `burn_recorded = any(grepl("burn_cpu", rownames(prof)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test why the chapter avoids Sys.sleep() when profiling. Define burn_cpu() to run four passes of x <- sqrt(x) + 1 over x <- seq_len(2e6) and return sum(x), and define sleep_and_work() to call Sys.sleep(0.05) followed by burn_cpu(). Call burn_cpu() once to warm up R's bytecode compiler, then profile sleep_and_work() between Rprof(tmp, interval = 0.01) and Rprof(NULL), store prof <- summaryRprof(tmp)$by.total, and return a one-row tibble with sleep_recorded = any(grepl(\"Sys.sleep\", rownames(prof))) and burn_recorded = any(grepl(\"burn_cpu\", rownames(prof))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-2-answer
+#| echo: true
+burn_cpu <- function() {
+  x <- seq_len(2e6)
+  for (k in 1:4) {
+    x <- sqrt(x) + 1
+  }
+  sum(x)
+}
+
+sleep_and_work <- function() {
+  Sys.sleep(0.05)
+  burn_cpu()
+}
+
+invisible(burn_cpu())
+tmp <- tempfile()
+Rprof(tmp, interval = 0.01)
+invisible(sleep_and_work())
+Rprof(NULL)
+
+prof <- summaryRprof(tmp)$by.total
+tibble(
+  sleep_recorded = any(grepl("Sys.sleep", rownames(prof))),
+  burn_recorded = any(grepl("burn_cpu", rownames(prof)))
+)
+```
+
+###
+
+`Sys.sleep()` never appears in `Rprof()` output (`sleep_recorded` is `FALSE`) because as far as R's CPU timer can tell, sleeping consumes zero computing time, whereas `burn_cpu()` is captured (`TRUE`). Because a sampling profiler is stochastic, exact tick counts vary slightly across runs, though that variability mostly affects tiny functions of least interest.
+
+### Exercise 3
+
+Build a three-stage delay-audit pipeline on the first `6,000` complete flights in `flights` (`filter(!is.na(arr_delay), !is.na(air_time)) |> slice_head(n = 6000)` using **[dplyr](https://dplyr.tidyverse.org/)**):
+
+1. `compute_trig_metrics(df)` adds `wave = sin(df$hour * pi / 12)^2 + cos(df$hour * pi / 12)^2 + log1p(df$distance)` and `mph = df$distance / (df$air_time / 60)`.
+2. `standardize_z_scores(df)` adds `z_dep` and `z_arr` using `(x - mean(x)) / sd(x)`.
+3. `flag_severe_loop(delays)` initializes `flags <- logical()` and appends `flags <- c(flags, delays[i] > 60)` over `seq_along(delays)`.
+
+Wrap all three inside `audit_delays(df)`, warm it up on `sub_flights[1:10, ]`, profile `audit_delays(sub_flights)` with `Rprof(tmp, interval = 0.01)`, and print `head(summaryRprof(tmp)$by.total, 5)` and `head(summaryRprof(tmp)$by.self, 5)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-3
+#| echo: false
+learnr2::question(
+  "Build a three-stage delay-audit pipeline on the first 6,000 complete flights in flights (filter(!is.na(arr_delay), !is.na(air_time)) |> slice_head(n = 6000) using dplyr): 1. compute_trig_metrics(df) adds wave = sin(df$hour * pi / 12)^2 + cos(df$hour * pi / 12)^2 + log1p(df$distance) and mph = df$distance / (df$air_time / 60). 2. standardize_z_scores(df) adds z_dep and z_arr using (x - mean(x)) / sd(x). 3. flag_severe_loop(delays) initializes flags <- logical() and appends flags <- c(flags, delays[i] > 60) over seq_along(delays). Wrap all three inside audit_delays(df), warm it up on sub_flights[1:10, ], profile audit_delays(sub_flights) with Rprof(tmp, interval = 0.01), and print head(summaryRprof(tmp)$by.total, 5) and head(summaryRprof(tmp)$by.self, 5). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-3-answer
+#| echo: true
+sub_flights <- flights |>
+  filter(!is.na(arr_delay), !is.na(air_time)) |>
+  slice_head(n = 6000)
+
+compute_trig_metrics <- function(df) {
+  rad <- df$hour * pi / 12
+  df$wave <- sin(rad)^2 + cos(rad)^2 + log1p(df$distance)
+  df$mph <- df$distance / (df$air_time / 60)
+  df
+}
+
+standardize_z_scores <- function(df) {
+  df$z_dep <- (df$dep_delay - mean(df$dep_delay)) / sd(df$dep_delay)
+  df$z_arr <- (df$arr_delay - mean(df$arr_delay)) / sd(df$arr_delay)
+  df
+}
+
+flag_severe_loop <- function(delays) {
+  flags <- logical()
+  for (i in seq_along(delays)) {
+    flags <- c(flags, delays[i] > 60)
+  }
+  flags
+}
+
+audit_delays <- function(df) {
+  df <- compute_trig_metrics(df)
+  df <- standardize_z_scores(df)
+  df$severe <- flag_severe_loop(df$arr_delay)
+  df
+}
+
+invisible(audit_delays(sub_flights[1:10, ]))
+tmp <- tempfile()
+Rprof(tmp, interval = 0.01)
+audited <- audit_delays(sub_flights)
+Rprof(NULL)
+
+head(summaryRprof(tmp)$by.total, 5)
+head(summaryRprof(tmp)$by.self, 5)
+```
+
+###
+
+Intuition blames `compute_trig_metrics()` because sines, cosines, and logarithms look expensive, yet neither `compute_trig_metrics()` nor `standardize_z_scores()` even registers in the top profiler rows. Instead, `flag_severe_loop()` and `c()` inside `by.self` account for nearly all sampled execution time.
+
+### Exercise 4
+
+Replace the `Rprof()` lines at the bottom of that chunk with `bench::mark(iterations = 3, check = FALSE, filter_gc = FALSE)` to measure `trig_metrics = compute_trig_metrics(sub_flights)`, `z_scores = standardize_z_scores(sub_flights)`, and `severe_loop = flag_severe_loop(sub_flights$arr_delay)` individually, keeping `expression`, `median`, `mem_alloc`, and `n_gc` with `select()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-4
+#| echo: false
+learnr2::question(
+  "Replace the Rprof() lines at the bottom of that chunk with bench::mark(iterations = 3, check = FALSE, filter_gc = FALSE) to measure trig_metrics = compute_trig_metrics(sub_flights), z_scores = standardize_z_scores(sub_flights), and severe_loop = flag_severe_loop(sub_flights$arr_delay) individually, keeping expression, median, mem_alloc, and n_gc with select(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-4-answer
+#| echo: true
+sub_flights <- flights |>
+  filter(!is.na(arr_delay), !is.na(air_time)) |>
+  slice_head(n = 6000)
+
+compute_trig_metrics <- function(df) {
+  rad <- df$hour * pi / 12
+  df$wave <- sin(rad)^2 + cos(rad)^2 + log1p(df$distance)
+  df$mph <- df$distance / (df$air_time / 60)
+  df
+}
+
+standardize_z_scores <- function(df) {
+  df$z_dep <- (df$dep_delay - mean(df$dep_delay)) / sd(df$dep_delay)
+  df$z_arr <- (df$arr_delay - mean(df$arr_delay)) / sd(df$arr_delay)
+  df
+}
+
+flag_severe_loop <- function(delays) {
+  flags <- logical()
+  for (i in seq_along(delays)) {
+    flags <- c(flags, delays[i] > 60)
+  }
+  flags
+}
+
+bench::mark(
+  trig_metrics = compute_trig_metrics(sub_flights),
+  z_scores = standardize_z_scores(sub_flights),
+  severe_loop = flag_severe_loop(sub_flights$arr_delay),
+  iterations = 3,
+  check = FALSE,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc, n_gc)
+```
+
+###
+
+When a flame graph spends heavy time in `<GC>` (the garbage collector), it is a sign that copy-on-modify is creating and discarding thousands of short-lived objects. On just 6,000 flights, `trig_metrics` allocates `238 KB` and `z_scores` allocates `96.9 KB`, whereas `flags <- c(flags, ...)` allocates `69 MB` (`72,308,288` bytes) by copying `flags` on every single iteration.
+
+### Exercise 5
+
+Chapter 23 notes two structural limitations of R's profiler: it cannot see inside compiled C code, and anonymous functions obscure call stacks. Replace the code in that chunk to compare calling an anonymous function `(function(x) deparse(sys.calls()[[length(sys.calls())]][[1]])[1])(1)` against a named function `record_stack <- function(x) deparse(sys.calls()[[length(sys.calls())]][[1]])[1]` in a two-row tibble alongside `sum_is_primitive = is.primitive(sum)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-5
+#| echo: false
+learnr2::question(
+  "Chapter 23 notes two structural limitations of R's profiler: it cannot see inside compiled C code, and anonymous functions obscure call stacks. Replace the code in that chunk to compare calling an anonymous function (function(x) deparse(sys.calls()[[length(sys.calls())]][[1]])[1])(1) against a named function record_stack <- function(x) deparse(sys.calls()[[length(sys.calls())]][[1]])[1] in a two-row tibble alongside sum_is_primitive = is.primitive(sum). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-5-answer
+#| echo: true
+record_stack <- function(x) {
+  deparse(sys.calls()[[length(sys.calls())]][[1]])[1]
+}
+
+anon_label <- (function(x) {
+  deparse(sys.calls()[[length(sys.calls())]][[1]])[1]
+})(1)
+
+tibble(
+  style = c("anonymous", "named"),
+  call_label = c(anon_label, record_stack(1)),
+  sum_is_primitive = is.primitive(sum)
+)
+```
+
+###
+
+Profiling stops at R's C boundary (`sum_is_primitive` is `TRUE`), showing that R called `.Primitive("sum")` without exposing internal C functions. Naming helper functions turns sprawling inline expressions into clean labels like `"record_stack"` when you read profiler call stacks.
+
+### Exercise 6
+
+Test the third profiling limitation in Chapter 23: lazy evaluation makes an argument look as if it were called by the inner function that first uses it unless you call `force()`. Replace the code in that chunk to define `i_probe()` returning `paste(tail(vapply(sys.calls(), \(cl) deparse1(cl[[1]]), character(1)), 3), collapse = " -> ")`, `add_ten(val)` returning `paste0("stack: ", val)`, `j_lazy(x)` calling `add_ten(x)`, and `j_forced(x)` calling `force(x)` before `add_ten(x)`. Return a two-row tibble comparing `j_lazy(i_probe())` and `j_forced(i_probe())`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-6
+#| echo: false
+learnr2::question(
+  "Test the third profiling limitation in Chapter 23: lazy evaluation makes an argument look as if it were called by the inner function that first uses it unless you call force(). Replace the code in that chunk to define i_probe() returning paste(tail(vapply(sys.calls(), \\(cl) deparse1(cl[[1]]), character(1)), 3), collapse = \" -> \"), add_ten(val) returning paste0(\"stack: \", val), j_lazy(x) calling add_ten(x), and j_forced(x) calling force(x) before add_ten(x). Return a two-row tibble comparing j_lazy(i_probe()) and j_forced(i_probe()). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-6-answer
+#| echo: true
+i_probe <- function() {
+  calls <- vapply(sys.calls(), \(cl) deparse1(cl[[1]]), character(1))
+  paste(tail(calls, 3), collapse = " -> ")
+}
+
+add_ten <- function(val) {
+  paste0("stack: ", val)
+}
+
+j_lazy <- function(x) {
+  add_ten(x)
+}
+
+j_forced <- function(x) {
+  force(x)
+  add_ten(x)
+}
+
+tibble(
+  mode = c("lazy", "forced"),
+  call_chain = c(j_lazy(i_probe()), j_forced(i_probe()))
+)
+```
+
+###
+
+Lazy evaluation delays `i_probe()` until `add_ten()` evaluates `val` inside `paste0()`, recording `"stack: add_ten -> paste0 -> i_probe"` as though `add_ten()` called `i_probe()`. Calling `force(x)` at the start of `j_forced()` evaluates the promise immediately (`"stack: j_forced -> force -> i_probe"`), keeping `add_ten()`'s profile clean.
+
+### Exercise 7
+
+Solve Chapter 23's profiling exercise on `rm()`: print `rm` without parentheses to read its source code, then benchmark `rm_dots` (`rm(x, envir = e)` on a fresh environment `e <- new.env(parent = emptyenv())` containing `e$x <- 1`) against `rm_list` (`rm(list = "x", envir = e)`) with `bench::mark(iterations = 500, filter_gc = FALSE)` and `select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-7
+#| echo: false
+learnr2::question(
+  "Solve Chapter 23's profiling exercise on rm(): print rm without parentheses to read its source code, then benchmark rm_dots (rm(x, envir = e) on a fresh environment e <- new.env(parent = emptyenv()) containing e$x <- 1) against rm_list (rm(list = \"x\", envir = e)) with bench::mark(iterations = 500, filter_gc = FALSE) and select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-7-answer
+#| echo: true
+rm
+
+bench::mark(
+  rm_dots = {
+    e <- new.env(parent = emptyenv())
+    e$x <- 1
+    rm(x, envir = e)
+  },
+  rm_list = {
+    e <- new.env(parent = emptyenv())
+    e$x <- 1
+    rm(list = "x", envir = e)
+  },
+  iterations = 500,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Reading `rm`'s body shows why `rm(x)` spends surprising time in R code before calling `.Internal(remove(...))`: `if (...length())` runs `match.call(expand.dots = FALSE)` and two `vapply()` passes to validate and convert unquoted symbols into strings. Passing `list = "x"` skips that entire branch, cutting memory allocation from `608B` to `280B` and running roughly five times faster.
+
+### Exercise 8
+
+Return to the `flights` bottleneck and compare three equivalent ways to flag severe arrival delays (`arr_delay > 60`) on the first `4,000` non-missing `arr_delay` values (`d <- flights$arr_delay[!is.na(flights$arr_delay)][1:4000]`):
+
+1. `grow_c`: `flags <- logical()`, appending `flags <- c(flags, d[i] > 60)` in a `for` loop.
+2. `grow_list`: `out <- list()`, assigning `out[[i]] <- d[i] > 60` in a `for` loop and returning `unlist(out)`.
+3. `vectorised`: `d > 60`.
+
+Warm up the two loop functions on `c(10, 70)`, then run `bench::mark(iterations = 3, filter_gc = FALSE)` and `select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-8
+#| echo: false
+learnr2::question(
+  "Return to the flights bottleneck and compare three equivalent ways to flag severe arrival delays (arr_delay > 60) on the first 4,000 non-missing arr_delay values (d <- flights$arr_delay[!is.na(flights$arr_delay)][1:4000]): 1. grow_c: flags <- logical(), appending flags <- c(flags, d[i] > 60) in a for loop. 2. grow_list: out <- list(), assigning out[[i]] <- d[i] > 60 in a for loop and returning unlist(out). 3. vectorised: d > 60. Warm up the two loop functions on c(10, 70), then run bench::mark(iterations = 3, filter_gc = FALSE) and select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-8-answer
+#| echo: true
+grow_c <- function(d) {
+  flags <- logical()
+  for (i in seq_along(d)) {
+    flags <- c(flags, d[i] > 60)
+  }
+  flags
+}
+
+grow_list <- function(d) {
+  out <- list()
+  for (i in seq_along(d)) {
+    out[[i]] <- d[i] > 60
+  }
+  unlist(out)
+}
+
+invisible(grow_c(c(10, 70)))
+invisible(grow_list(c(10, 70)))
+d <- flights$arr_delay[!is.na(flights$arr_delay)][1:4000]
+
+bench::mark(
+  grow_c = grow_c(d),
+  grow_list = grow_list(d),
+  vectorised = d > 60,
+  iterations = 3,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+By default, `bench::mark()` verifies that all three expressions return the exact same 4,000-element logical vector. Yet `vectorised` allocates just `15.7KB` (`16,048` bytes, one 4-byte logical slot per flight plus a 48-byte vector header), `grow_list` allocates `684.3KB` by boxing each scalar logical inside a list element, and `grow_c` allocates `30.7MB` (`32,204,288` bytes), or 2,007 times as much memory as `d > 60`.
+
+### Exercise 9
+
+Scale that comparison across five input sizes (`n = c(250L, 500L, 1000L, 2000L, 4000L)`) on `delays_clean <- flights$arr_delay[!is.na(flights$arr_delay)]` using `bench::press()`. Compute `expr = as.character(expression)`, `bytes = as.numeric(mem_alloc)`, and `ratio_vs_vec = round(bytes / bytes[expr == "vectorised"], 0)` grouped by `n` (`.by = n`), and print all 15 rows (`select(n, expr, mem_alloc, ratio_vs_vec) |> print(n = 15)`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: profiling-9
+#| echo: false
+learnr2::question(
+  "Scale that comparison across five input sizes (n = c(250L, 500L, 1000L, 2000L, 4000L)) on delays_clean <- flights$arr_delay[!is.na(flights$arr_delay)] using bench::press(). Compute expr = as.character(expression), bytes = as.numeric(mem_alloc), and ratio_vs_vec = round(bytes / bytes[expr == \"vectorised\"], 0) grouped by n (.by = n), and print all 15 rows (select(n, expr, mem_alloc, ratio_vs_vec) |> print(n = 15)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-9-answer
+#| echo: true
+grow_c <- function(d) {
+  flags <- logical()
+  for (i in seq_along(d)) {
+    flags <- c(flags, d[i] > 60)
+  }
+  flags
+}
+
+grow_list <- function(d) {
+  out <- list()
+  for (i in seq_along(d)) {
+    out[[i]] <- d[i] > 60
+  }
+  unlist(out)
+}
+
+invisible(grow_c(c(10, 70)))
+invisible(grow_list(c(10, 70)))
+delays_clean <- flights$arr_delay[!is.na(flights$arr_delay)]
+
+bench::press(
+  n = c(250L, 500L, 1000L, 2000L, 4000L),
+  {
+    d <- delays_clean[seq_len(n)]
+    bench::mark(
+      grow_c = grow_c(d),
+      grow_list = grow_list(d),
+      vectorised = d > 60,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(
+    expr = as.character(expression),
+    bytes = as.numeric(mem_alloc)
+  ) |>
+  mutate(
+    ratio_vs_vec = round(bytes / bytes[expr == "vectorised"], 0),
+    .by = n
+  ) |>
+  select(n, expr, mem_alloc, ratio_vs_vec) |>
+  print(n = 15)
+```
+
+###
+
+Look at `ratio_vs_vec` as `n` doubles: `grow_list` stays near a constant multiple (`38` to `44` times `vectorised`) because both grow linearly ($O(n)$), whereas `grow_c`'s ratio doubles every time `n` doubles (`128`, `255`, `506`, `1006`, `2007`). Doubling `n` quadruples `grow_c`'s allocated memory (`131KB` to `510KB` to `1.95MB` to `7.72MB` to `30.71MB`), the signature of quadratic $O(n^2)$ copying.
+
+### Exercise 10
+
+Pipe that `bench::press()` table into **[ggplot2](https://ggplot2.tidyverse.org/)** to plot allocated bytes (`as.numeric(mem_alloc)`) on the y-axis against `n` on the x-axis as colored lines (`as.character(expression)`), with both axes on a base-10 log scale (`scale_x_log10()` and `scale_y_log10()`). Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: profiling-10
+#| echo: false
+learnr2::question(
+  "Pipe that bench::press() table into ggplot2 to plot allocated bytes (as.numeric(mem_alloc)) on the y-axis against n on the x-axis as colored lines (as.character(expression)), with both axes on a base-10 log scale (scale_x_log10() and scale_y_log10()). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-10-answer
+#| echo: true
+#| fig-alt: "Log-log line chart of allocated bytes against flight count n from 250 to 4,000 for three implementations: grow_c, grow_list, and vectorised. On log-log axes, vectorised and grow_list rise as parallel straight lines of slope 1, while grow_c rises twice as steeply with slope 2 to exceed 30 million bytes at n = 4,000."
+#| message: false
+grow_c <- function(d) {
+  flags <- logical()
+  for (i in seq_along(d)) {
+    flags <- c(flags, d[i] > 60)
+  }
+  flags
+}
+
+grow_list <- function(d) {
+  out <- list()
+  for (i in seq_along(d)) {
+    out[[i]] <- d[i] > 60
+  }
+  unlist(out)
+}
+
+invisible(grow_c(c(10, 70)))
+invisible(grow_list(c(10, 70)))
+delays_clean <- flights$arr_delay[!is.na(flights$arr_delay)]
+
+bench::press(
+  n = c(250L, 500L, 1000L, 2000L, 4000L),
+  {
+    d <- delays_clean[seq_len(n)]
+    bench::mark(
+      grow_c = grow_c(d),
+      grow_list = grow_list(d),
+      vectorised = d > 60,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(
+    expr = as.character(expression),
+    bytes = as.numeric(mem_alloc)
+  ) |>
+  ggplot(aes(x = n, y = bytes, color = expr)) +
+  geom_line() +
+  scale_x_log10() +
+  scale_y_log10()
+```
+
+###
+
+On log-log axes, power laws ($c \cdot n^k$) become straight lines whose slope equals the exponent $k$. `vectorised` and `grow_list` run parallel at slope 1 ($O(n)$), while `grow_c` climbs at slope 2 ($O(n^2)$), explaining why extrapolating to all 327,346 complete flights in `flights` would attempt to allocate over 200 gigabytes.
+
+### Exercise 11
+
+Improve the plot. Add points at each measured size with `geom_point()`, set explicit x-axis breaks (`c(250, 500, 1000, 2000, 4000)`) formatted with `scales::label_comma()` and y-axis labels formatted in human-readable byte units with `scales::label_bytes()` from **[scales](https://scales.r-lib.org/)**, label the three strategies `"Growing vector with c()"`, `"Growing list + unlist()"`, and `"Vectorised (>)"`, and add `theme_minimal()`, a Title Case title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: profiling-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points at each measured size with geom_point(), set explicit x-axis breaks (c(250, 500, 1000, 2000, 4000)) formatted with scales::label_comma() and y-axis labels formatted in human-readable byte units with scales::label_bytes() from scales, label the three strategies \"Growing vector with c()\", \"Growing list + unlist()\", and \"Vectorised (>)\", and add theme_minimal(), a Title Case title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: profiling-11-answer
+#| echo: true
+#| fig-alt: "Polished log-log line and point chart of memory allocated from 1 KB to 31 MB across 250 to 4,000 NYC flights for three delay-flagging implementations. Growing a vector with c() scales quadratically from 131 KB to 30.7 MB (2,007x more than vectorised), while growing a list and vectorised comparison both scale linearly."
+#| message: false
+grow_c <- function(d) {
+  flags <- logical()
+  for (i in seq_along(d)) {
+    flags <- c(flags, d[i] > 60)
+  }
+  flags
+}
+
+grow_list <- function(d) {
+  out <- list()
+  for (i in seq_along(d)) {
+    out[[i]] <- d[i] > 60
+  }
+  unlist(out)
+}
+
+invisible(grow_c(c(10, 70)))
+invisible(grow_list(c(10, 70)))
+delays_clean <- flights$arr_delay[!is.na(flights$arr_delay)]
+
+bench::press(
+  n = c(250L, 500L, 1000L, 2000L, 4000L),
+  {
+    d <- delays_clean[seq_len(n)]
+    bench::mark(
+      grow_c = grow_c(d),
+      grow_list = grow_list(d),
+      vectorised = d > 60,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(
+    expr = as.character(expression),
+    bytes = as.numeric(mem_alloc)
+  ) |>
+  ggplot(aes(x = n, y = bytes, color = expr)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2) +
+  scale_x_log10(
+    breaks = c(250, 500, 1000, 2000, 4000),
+    labels = scales::label_comma()
+  ) +
+  scale_y_log10(labels = scales::label_bytes()) +
+  scale_color_discrete(
+    breaks = c("grow_c", "grow_list", "vectorised"),
+    labels = c(
+      "Growing vector with c()",
+      "Growing list + unlist()",
+      "Vectorised (>)"
+    )
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Memory Allocation When Flagging Delayed NYC Flights",
+    subtitle = "Appending with c() copies the growing vector every iteration (O(n^2)),\nreaching 30.7 MB at 4,000 flights vs 15.7 KB for vectorised comparison",
+    x = "Flights processed (log scale)",
+    y = "Memory allocated (log scale)",
+    color = "Implementation",
+    caption = "Source: nycflights13 package (arr_delay), measured with bench::mark()"
+  )
+```
+
+###
+
+Formatting the y-axis with `scales::label_bytes()` replaces raw scientific notation (`1e+07`) with `KB` and `MB` labels that match how `bench::mark()` prints memory. Setting explicit `breaks` in `scale_color_discrete()` orders the legend top-to-bottom in the exact visual order of the three lines.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Profile copy-on-modify memory scaling in flights
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: profiling-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Profile copy-on-modify memory scaling in flights In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c4e2b1 (HEAD -> main, origin/main) Profile copy-on-modify memory scaling in flights
+4a18d3f Create analysis.qmd
+1e70b9c Initial commit
+```
+
+###
+
+Profiling finds where a real pipeline spends its time and memory so you never waste effort "optimizing" fast lines like `compute_trig_metrics()`. Once a bottleneck is isolated, microbenchmarking lets you compare candidate replacements with high-precision timers.
+
+## Microbenchmarking
+
+A microbenchmark measures the performance of a very small piece of code taking milliseconds (`ms`), microseconds (`µs`), or nanoseconds (`ns`), using **bench** to compare alternative implementations. This topic tests Chapter 23's square-root benchmarks, calibrates microsecond timings, and scales six vector and data-frame operations across five orders of magnitude of `flights` (`100` to `336,776` rows) to uncover why tiny-sample microbenchmarks reverse at scale.
+
+### Exercise 1
+
+Start a new chunk that extracts the first 100 flight distances `x <- flights$distance[1:100]`, runs `lb <- bench::mark(sqrt(x), x ^ 0.5, x ^ (1 / 2), exp(log(x) / 2), min_time = 0.03, filter_gc = FALSE)` (combining Section 23.3 and its square-root exercise), and subsets `lb[c("expression", "min", "median", "itr/sec", "mem_alloc", "n_gc")]` with `[`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that extracts the first 100 flight distances x <- flights$distance[1:100], runs lb <- bench::mark(sqrt(x), x ^ 0.5, x ^ (1 / 2), exp(log(x) / 2), min_time = 0.03, filter_gc = FALSE) (combining Section 23.3 and its square-root exercise), and subsets lb[c(\"expression\", \"min\", \"median\", \"itr/sec\", \"mem_alloc\", \"n_gc\")] with [. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-1-answer
+#| echo: true
+x <- flights$distance[1:100]
+lb <- bench::mark(
+  sqrt(x),
+  x ^ 0.5,
+  x ^ (1 / 2),
+  exp(log(x) / 2),
+  min_time = 0.03,
+  filter_gc = FALSE
+)
+
+lb[c("expression", "min", "median", "itr/sec", "mem_alloc", "n_gc")]
+```
+
+###
+
+`bench::mark()` returns a special tibble with one row per expression and checks automatically that every expression produces equivalent numerical values. The dedicated `sqrt(x)` primitive is fastest, `x ^ (1 / 2)` adds a division call on top of general exponentiation `x ^ 0.5`, and all four allocate `848B` (one 100-element double vector plus its 48-byte header, reused in place for intermediate arithmetic).
+
+### Exercise 2
+
+Chapter 23 warns against comparing mean timings because microbenchmark distributions are heavily right-skewed. Replace the `[` line at the bottom of that chunk to pull out the `time` list-column into a plain tibble using `map()` from **[purrr](https://purrr.tidyverse.org/)** and `unnest()` from **[tidyr](https://tidyr.tidyverse.org/)** (`tibble(expr = as.character(lb$expression), us = map(lb$time, \(t) as.numeric(t) * 1e6)) |> unnest(us)`), and summarize `runs = n()`, `min_us = round(min(us), 2)`, `median_us = round(median(us), 2)`, `mean_us = round(mean(us), 2)`, and `max_us = round(max(us), 2)` by `expr`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-2
+#| echo: false
+learnr2::question(
+  "Chapter 23 warns against comparing mean timings because microbenchmark distributions are heavily right-skewed. Replace the [ line at the bottom of that chunk to pull out the time list-column into a plain tibble using map() from purrr and unnest() from tidyr (tibble(expr = as.character(lb$expression), us = map(lb$time, \\(t) as.numeric(t) * 1e6)) |> unnest(us)), and summarize runs = n(), min_us = round(min(us), 2), median_us = round(median(us), 2), mean_us = round(mean(us), 2), and max_us = round(max(us), 2) by expr. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-2-answer
+#| echo: true
+x <- flights$distance[1:100]
+lb <- bench::mark(
+  sqrt(x),
+  x ^ 0.5,
+  x ^ (1 / 2),
+  exp(log(x) / 2),
+  min_time = 0.03,
+  filter_gc = FALSE
+)
+
+tibble(
+  expr = as.character(lb$expression),
+  us = map(lb$time, \(t) as.numeric(t) * 1e6)
+) |>
+  unnest(us) |>
+  summarize(
+    runs = n(),
+    min_us = round(min(us), 2),
+    median_us = round(median(us), 2),
+    mean_us = round(mean(us), 2),
+    max_us = round(max(us), 2),
+    .by = expr
+  )
+```
+
+###
+
+Background operating-system activity and occasional garbage collection push `max_us` tens of times higher than `median_us`, pulling `mean_us` above `median_us` on every row. Focusing on `min` (best-case speed without interference) and `median` (typical speed) keeps single-iteration spikes from distorting your comparison.
+
+### Exercise 3
+
+Calibrate what microsecond timings mean in real code and solve Chapter 23's `system.time()` exercise. Replace the code in that chunk to set `x <- flights$distance[1:100]`, measure `sys_us = system.time(for (i in 1:1e5) sqrt(x))[["elapsed"]] / 1e5 * 1e6` and `bench_us = as.numeric(bench::mark(sqrt(x), min_time = 0.03)$median) * 1e6`, and return a one-row tibble with `sys_us = round(sys_us, 2)`, `bench_us = round(bench_us, 2)`, and `calls_for_one_sec = round(1e6 / bench_us)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-3
+#| echo: false
+learnr2::question(
+  "Calibrate what microsecond timings mean in real code and solve Chapter 23's system.time() exercise. Replace the code in that chunk to set x <- flights$distance[1:100], measure sys_us = system.time(for (i in 1:1e5) sqrt(x))[[\"elapsed\"]] / 1e5 * 1e6 and bench_us = as.numeric(bench::mark(sqrt(x), min_time = 0.03)$median) * 1e6, and return a one-row tibble with sys_us = round(sys_us, 2), bench_us = round(bench_us, 2), and calls_for_one_sec = round(1e6 / bench_us). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-3-answer
+#| echo: true
+x <- flights$distance[1:100]
+sys_us <- system.time(for (i in 1:1e5) sqrt(x))[["elapsed"]] / 1e5 * 1e6
+bench_us <- as.numeric(bench::mark(sqrt(x), min_time = 0.03)$median) * 1e6
+
+tibble(
+  sys_us = round(sys_us, 2),
+  bench_us = round(bench_us, 2),
+  calls_for_one_sec = round(1e6 / bench_us)
+)
+```
+
+###
+
+If an operation takes about a microsecond (`1 µs`), one million calls take one second, so `sqrt(x)` must run hundreds of thousands of times (`calls_for_one_sec`) before spending a single second of wall time. Notice too that `system.time()` over a `for` loop combines R's loop-dispatch cost with `sqrt(x)` and relies on a coarser clock than **bench**'s high-precision timer.
+
+### Exercise 4
+
+Compare generic `mean(x)` against `sum(x) / length(x)` on non-missing departure delays (`delays_dep <- flights$dep_delay[!is.na(flights$dep_delay)]`, `328,521` values) at `n = 100L` and `n = length(delays_dep)` using `bench::press()` and `bench::mark(min_time = 0.02, filter_gc = FALSE)`. Keep `expression`, `n`, `median`, and `mem_alloc` with `select()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-4
+#| echo: false
+learnr2::question(
+  "Compare generic mean(x) against sum(x) / length(x) on non-missing departure delays (delays_dep <- flights$dep_delay[!is.na(flights$dep_delay)], 328,521 values) at n = 100L and n = length(delays_dep) using bench::press() and bench::mark(min_time = 0.02, filter_gc = FALSE). Keep expression, n, median, and mem_alloc with select(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-4-answer
+#| echo: true
+delays_dep <- flights$dep_delay[!is.na(flights$dep_delay)]
+
+bench::press(
+  n = c(100L, length(delays_dep)),
+  {
+    x <- delays_dep[seq_len(n)]
+    bench::mark(
+      mean_s3 = mean(x),
+      sum_div_len = sum(x) / length(x),
+      min_time = 0.02,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  select(expression, n, median, mem_alloc)
+```
+
+###
+
+Both approaches allocate `0B` of extra vector memory because C accumulates a scalar total in registers. At `n = 100`, `mean(x)` is roughly three to four times slower because S3 method dispatch (`UseMethod("mean")`) dominates a sub-microsecond sum, and at `n = 328,521` it stays roughly twice as slow because `mean.default()` makes two C passes over `x` to guard against floating-point rounding error.
+
+### Exercise 5
+
+Replace the code in that chunk to compare single-bracket column subsetting `flights["dep_delay"]` against double-bracket column extraction `flights[["dep_delay"]]` across all `336,776` rows of `flights` using `bench::mark(check = FALSE, min_time = 0.02, filter_gc = FALSE)` and `select(expression, min, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare single-bracket column subsetting flights[\"dep_delay\"] against double-bracket column extraction flights[[\"dep_delay\"]] across all 336,776 rows of flights using bench::mark(check = FALSE, min_time = 0.02, filter_gc = FALSE) and select(expression, min, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-5-answer
+#| echo: true
+bench::mark(
+  col_bracket1 = flights["dep_delay"],
+  col_bracket2 = flights[["dep_delay"]],
+  check = FALSE,
+  min_time = 0.02,
+  filter_gc = FALSE
+) |>
+  select(expression, min, median, mem_alloc)
+```
+
+###
+
+Because `flights["dep_delay"]` returns a one-column tibble while `flights[["dep_delay"]]` returns a bare numeric vector, `check = FALSE` is required so `bench::mark()` allows distinct return types. Double-bracket `[[` hands back the existing column pointer in a few microseconds with `0B` allocated, whereas `[` spends roughly three to four times longer allocating `200B` of tibble attributes and class metadata without copying the 336,776 numbers.
+
+### Exercise 6
+
+Test Chapter 23's warning against generalising microbenchmarks from tiny inputs to real datasets. Replace the code in that chunk to compare `dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0)` against base logical indexing `base_index = sub_df[!is.na(sub_df$dep_delay) & sub_df$origin == "JFK" & sub_df$dep_delay > 0, ]` at `n = 100L` rows versus all `n = nrow(flights)` (`336,776`) rows using `bench::press()` and `bench::mark(check = FALSE, min_time = 0.02, filter_gc = FALSE)`, keeping `expression`, `n`, `median`, and `mem_alloc`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-6
+#| echo: false
+learnr2::question(
+  "Test Chapter 23's warning against generalising microbenchmarks from tiny inputs to real datasets. Replace the code in that chunk to compare dplyr_filter = filter(sub_df, origin == \"JFK\", dep_delay > 0) against base logical indexing base_index = sub_df[!is.na(sub_df$dep_delay) & sub_df$origin == \"JFK\" & sub_df$dep_delay > 0, ] at n = 100L rows versus all n = nrow(flights) (336,776) rows using bench::press() and bench::mark(check = FALSE, min_time = 0.02, filter_gc = FALSE), keeping expression, n, median, and mem_alloc. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-6-answer
+#| echo: true
+bench::press(
+  n = c(100L, nrow(flights)),
+  {
+    sub_df <- flights[seq_len(n), ]
+    bench::mark(
+      dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0),
+      base_index = sub_df[
+        !is.na(sub_df$dep_delay) &
+          sub_df$origin == "JFK" &
+          sub_df$dep_delay > 0,
+      ],
+      check = FALSE,
+      min_time = 0.02,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  select(expression, n, median, mem_alloc)
+```
+
+###
+
+At `n = 100`, `filter()` looks roughly ten times slower than base logical indexing because tidy evaluation and S3 method dispatch carry a fixed startup cost near one millisecond. Across all `336,776` flights, that fixed cost vanishes relative to scanning and copying rows, so `filter()` catches up to—and slightly beats—base logical indexing while allocating less intermediate logical vector memory (`11.4MB` vs `12.68MB`).
+
+### Exercise 7
+
+Inspect why row filtering allocates over `11MB` on `flights` while `[[` and `sum(x) / length(x)` allocate `0B`. Replace the code in that chunk to store `jfk_delayed <- filter(flights, origin == "JFK", dep_delay > 0)` and return a one-row tibble with `matched_rows = nrow(jfk_delayed)`, `pct_rows = round(nrow(jfk_delayed) / nrow(flights), 3)`, and `result_mb = round(as.numeric(obj_size(jfk_delayed)) / 1e6, 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-7
+#| echo: false
+learnr2::question(
+  "Inspect why row filtering allocates over 11MB on flights while [[ and sum(x) / length(x) allocate 0B. Replace the code in that chunk to store jfk_delayed <- filter(flights, origin == \"JFK\", dep_delay > 0) and return a one-row tibble with matched_rows = nrow(jfk_delayed), pct_rows = round(nrow(jfk_delayed) / nrow(flights), 3), and result_mb = round(as.numeric(obj_size(jfk_delayed)) / 1e6, 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-7-answer
+#| echo: true
+jfk_delayed <- filter(flights, origin == "JFK", dep_delay > 0)
+
+tibble(
+  matched_rows = nrow(jfk_delayed),
+  pct_rows = round(nrow(jfk_delayed) / nrow(flights), 3),
+  result_mb = round(as.numeric(obj_size(jfk_delayed)) / 1e6, 2)
+)
+```
+
+###
+
+Delayed JFK departures make up `42,031` rows (`12.5%` of `flights`), and slicing rows out of a columnar data frame must allocate fresh contiguous vectors for all 19 columns (`5.16` MB for `jfk_delayed` itself, plus temporary 336,776-element logical comparison vectors bringing total `mem_alloc` above `11` MB).
+
+### Exercise 8
+
+Combine all six operations into one scaling experiment across five orders of magnitude (`n = c(100L, 1000L, 10000L, 100000L, nrow(flights))`) using `bench::press()`. Inside the press block, set `sub_df <- flights[seq_len(n), ]` and `x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)]`, benchmark `mean_s3 = mean(x)`, `sum_div_len = sum(x) / length(x)`, `col_bracket1 = sub_df["dep_delay"]`, `col_bracket2 = sub_df[["dep_delay"]]`, `dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0)`, and `base_index = sub_df[!is.na(sub_df$dep_delay) & sub_df$origin == "JFK" & sub_df$dep_delay > 0, ]` with `check = FALSE, iterations = 3, filter_gc = FALSE`, and print all 30 rows (`select(expression, n, median, mem_alloc) |> print(n = 30)`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-8
+#| echo: false
+learnr2::question(
+  "Combine all six operations into one scaling experiment across five orders of magnitude (n = c(100L, 1000L, 10000L, 100000L, nrow(flights))) using bench::press(). Inside the press block, set sub_df <- flights[seq_len(n), ] and x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)], benchmark mean_s3 = mean(x), sum_div_len = sum(x) / length(x), col_bracket1 = sub_df[\"dep_delay\"], col_bracket2 = sub_df[[\"dep_delay\"]], dplyr_filter = filter(sub_df, origin == \"JFK\", dep_delay > 0), and base_index = sub_df[!is.na(sub_df$dep_delay) & sub_df$origin == \"JFK\" & sub_df$dep_delay > 0, ] with check = FALSE, iterations = 3, filter_gc = FALSE, and print all 30 rows (select(expression, n, median, mem_alloc) |> print(n = 30)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-8-answer
+#| echo: true
+#| message: false
+bench::press(
+  n = c(100L, 1000L, 10000L, 100000L, nrow(flights)),
+  {
+    sub_df <- flights[seq_len(n), ]
+    x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)]
+    bench::mark(
+      mean_s3 = mean(x),
+      sum_div_len = sum(x) / length(x),
+      col_bracket1 = sub_df["dep_delay"],
+      col_bracket2 = sub_df[["dep_delay"]],
+      dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0),
+      base_index = sub_df[
+        !is.na(sub_df$dep_delay) &
+          sub_df$origin == "JFK" &
+          sub_df$dep_delay > 0,
+      ],
+      check = FALSE,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  select(expression, n, median, mem_alloc) |>
+  print(n = 30)
+```
+
+###
+
+Look at `mem_alloc` across all five sizes: `mean_s3`, `sum_div_len`, and `col_bracket2` stay at `0B` everywhere, and `col_bracket1` stays at `200B` everywhere, even at `n = 336,776`. Only row-filtering operations (`dplyr_filter` and `base_index`) grow their allocations linearly from kilobytes at `n = 100` to more than `11MB` at `n = 336,776`.
+
+### Exercise 9
+
+Summarize that 30-row scaling grid by `expr = as.character(expression)` to compare `us_100 = round(as.numeric(median[n == 100]) * 1e6, 1)`, `us_full = round(as.numeric(median[n == max(n)]) * 1e6, 1)`, `slowdown = round(as.numeric(median[n == max(n)]) / as.numeric(median[n == 100]), 1)`, and `mem_full = mem_alloc[n == max(n)]`, sorted in descending order of `us_full`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: microbenchmarking-9
+#| echo: false
+learnr2::question(
+  "Summarize that 30-row scaling grid by expr = as.character(expression) to compare us_100 = round(as.numeric(median[n == 100]) * 1e6, 1), us_full = round(as.numeric(median[n == max(n)]) * 1e6, 1), slowdown = round(as.numeric(median[n == max(n)]) / as.numeric(median[n == 100]), 1), and mem_full = mem_alloc[n == max(n)], sorted in descending order of us_full. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-9-answer
+#| echo: true
+#| message: false
+bench::press(
+  n = c(100L, 1000L, 10000L, 100000L, nrow(flights)),
+  {
+    sub_df <- flights[seq_len(n), ]
+    x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)]
+    bench::mark(
+      mean_s3 = mean(x),
+      sum_div_len = sum(x) / length(x),
+      col_bracket1 = sub_df["dep_delay"],
+      col_bracket2 = sub_df[["dep_delay"]],
+      dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0),
+      base_index = sub_df[
+        !is.na(sub_df$dep_delay) &
+          sub_df$origin == "JFK" &
+          sub_df$dep_delay > 0,
+      ],
+      check = FALSE,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(expr = as.character(expression)) |>
+  summarize(
+    us_100 = round(as.numeric(median[n == 100]) * 1e6, 1),
+    us_full = round(as.numeric(median[n == max(n)]) * 1e6, 1),
+    slowdown = round(
+      as.numeric(median[n == max(n)]) / as.numeric(median[n == 100]),
+      1
+    ),
+    mem_full = mem_alloc[n == max(n)],
+    .by = expr
+  ) |>
+  arrange(desc(us_full))
+```
+
+###
+
+When `n` increases `3,368`-fold (`100` to `336,776`), column lookups (`col_bracket1` and `col_bracket2`) barely change (`slowdown` near `1`), proving $O(1)$ pointer extraction. Meanwhile `dplyr_filter` slows down only about ten-fold across `3,368` times as many rows because its sub-millisecond dispatch floor dominated small `n`, allowing it to catch `base_index` on the full table.
+
+### Exercise 10
+
+Pipe that 30-row `bench::press()` grid into **ggplot2** to plot median execution time in microseconds (`as.numeric(median) * 1e6`) on the y-axis against `n` on the x-axis as colored lines (`as.character(expression)`), with both axes on a base-10 log scale (`scale_x_log10()` and `scale_y_log10()`). Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: microbenchmarking-10
+#| echo: false
+learnr2::question(
+  "Pipe that 30-row bench::press() grid into ggplot2 to plot median execution time in microseconds (as.numeric(median) * 1e6) on the y-axis against n on the x-axis as colored lines (as.character(expression)), with both axes on a base-10 log scale (scale_x_log10() and scale_y_log10()). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-10-answer
+#| echo: true
+#| fig-alt: "Log-log line chart of median execution time in microseconds against flight count n from 100 to 336,776 for six R operations. Two column-extraction lines stay flat across all n, two vector-mean lines rise diagonally in parallel, and dplyr_filter starts flat near 1,000 microseconds before bending upward to meet base_index near 10,000 microseconds at n = 336,776."
+#| message: false
+bench::press(
+  n = c(100L, 1000L, 10000L, 100000L, nrow(flights)),
+  {
+    sub_df <- flights[seq_len(n), ]
+    x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)]
+    bench::mark(
+      mean_s3 = mean(x),
+      sum_div_len = sum(x) / length(x),
+      col_bracket1 = sub_df["dep_delay"],
+      col_bracket2 = sub_df[["dep_delay"]],
+      dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0),
+      base_index = sub_df[
+        !is.na(sub_df$dep_delay) &
+          sub_df$origin == "JFK" &
+          sub_df$dep_delay > 0,
+      ],
+      check = FALSE,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(
+    expr = as.character(expression),
+    median_us = as.numeric(median) * 1e6
+  ) |>
+  ggplot(aes(x = n, y = median_us, color = expr)) +
+  geom_line() +
+  scale_x_log10() +
+  scale_y_log10()
+```
+
+###
+
+Three performance regimes jump out at once: flat horizontal lines for $O(1)$ column extraction (`[` and `[[`), parallel upward diagonals for $O(n)$ C scans (`mean(x)` and `sum(x) / length(x)`), and a hockey-stick curve for `dplyr::filter()`, where fixed overhead dominates below `10,000` rows before linear C++ filtering takes over and meets base indexing.
+
+### Exercise 11
+
+Improve the plot. Recode the six operation names into clear labels (`"Base row filter ([ ])"`, `"dplyr::filter()"`, `"mean(x)"`, `"sum(x) / length(x)"`, `"Single-bracket col ([ ])"`, `"Double-bracket col ([[ ]])"`) ordered at large `n` with `fct_reorder2()` from **[forcats](https://forcats.tidyverse.org/)**, add `geom_point()`, format both log axes with `scales::label_comma()` (adding `suffix = " µs"` on the y-axis), and add `theme_minimal()`, a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: microbenchmarking-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Recode the six operation names into clear labels (\"Base row filter ([ ])\", \"dplyr::filter()\", \"mean(x)\", \"sum(x) / length(x)\", \"Single-bracket col ([ ])\", \"Double-bracket col ([[ ]])\") ordered at large n with fct_reorder2() from forcats, add geom_point(), format both log axes with scales::label_comma() (adding suffix = \" µs\" on the y-axis), and add theme_minimal(), a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: microbenchmarking-11-answer
+#| echo: true
+#| fig-alt: "Polished log-log scaling chart of median execution time in microseconds across 100 to 336,776 NYC flights for six vector and data-frame operations. Column extraction with [[ and [ stays constant regardless of row count, sum(x) / length(x) runs roughly twice as fast as mean(x), and dplyr::filter() starts ten times slower than base row indexing at 100 rows before matching it near 10,000 microseconds at 336,776 rows."
+#| message: false
+op_labels <- c(
+  base_index = "Base row filter ([ ])",
+  dplyr_filter = "dplyr::filter()",
+  mean_s3 = "mean(x)",
+  sum_div_len = "sum(x) / length(x)",
+  col_bracket1 = "Single-bracket col ([ ])",
+  col_bracket2 = "Double-bracket col ([[ ]])"
+)
+
+bench::press(
+  n = c(100L, 1000L, 10000L, 100000L, nrow(flights)),
+  {
+    sub_df <- flights[seq_len(n), ]
+    x <- sub_df$dep_delay[!is.na(sub_df$dep_delay)]
+    bench::mark(
+      mean_s3 = mean(x),
+      sum_div_len = sum(x) / length(x),
+      col_bracket1 = sub_df["dep_delay"],
+      col_bracket2 = sub_df[["dep_delay"]],
+      dplyr_filter = filter(sub_df, origin == "JFK", dep_delay > 0),
+      base_index = sub_df[
+        !is.na(sub_df$dep_delay) &
+          sub_df$origin == "JFK" &
+          sub_df$dep_delay > 0,
+      ],
+      check = FALSE,
+      iterations = 3,
+      filter_gc = FALSE
+    )
+  }
+) |>
+  mutate(
+    operation = op_labels[as.character(expression)],
+    median_us = as.numeric(median) * 1e6,
+    operation = fct_reorder2(operation, n, median_us)
+  ) |>
+  ggplot(aes(x = n, y = median_us, color = operation)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2) +
+  scale_x_log10(
+    breaks = c(100, 1000, 10000, 100000, 336776),
+    labels = scales::label_comma()
+  ) +
+  scale_y_log10(labels = scales::label_comma(suffix = " µs")) +
+  theme_minimal() +
+  labs(
+    title = "Execution Time Scaling Across NYC Flights Operations",
+    subtitle = "Column extraction is O(1), sum(x)/length(x) halves mean(x) time, and dplyr::filter()'s\nfixed dispatch cost vanishes at 336,776 rows to match base row indexing",
+    x = "Number of flights (log scale)",
+    y = "Median execution time (log scale)",
+    color = "Operation",
+    caption = "Source: nycflights13 package (336,776 flights, 2013), measured with bench::press()"
+  )
+```
+
+###
+
+Ordering legend entries with `fct_reorder2(operation, n, median_us)` aligns the legend top-to-bottom with the rightmost points at `n = 336,776`, so readers can match each curve without scanning back and forth. Benchmarking across `n` with `bench::press()` separates fixed dispatch overhead from asymptotic slope—something no single-size microbenchmark can show.
+
+## Summary
+
+This tutorial covered [Chapter 23: Measuring performance](https://adv-r.hadley.nz/perf-measure.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to find real bottlenecks with R's sampling profiler (`Rprof()` and `summaryRprof()`), diagnose copy-on-modify memory churn and call-stack traps, and compare alternative implementations across input sizes with **bench**.
+
+To explore interactive flame graphs that overlay time and memory bars directly on source lines, read the **profvis** [user guide](https://rstudio.github.io/profvis/). For parameterized benchmarks and memory profiling, read the **bench** [package reference](https://bench.r-lib.org/), and for profiling compiled C or C++ code called from R, see **[jointprof](https://github.com/r-prof/jointprof)**.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/measuring-performance/blob/main/analysis.qmd
+```
+
+###
+
+Donald Knuth warned that programmers waste enormous time worrying about the speed of noncritical parts of their programs, hurting debugging and maintenance in the process. Keeping your final analysis clean and committed preserves readable code everywhere speed does not matter.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/measuring-performance/
+```
+
+###
+
+A deep understanding of subatomic physics is not very helpful when baking, and shaving microseconds off a one-off call rarely moves end-to-end runtime. Always profile the full workflow first, and reserve microbenchmarking for hot paths that profiling proves matter.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "measuring-performance")
+```

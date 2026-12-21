@@ -1,0 +1,1117 @@
+---
+title: "Introduction"
+subtitle: "How R's vectorised, copy-on-modify, and object-oriented design stores flights in memory, and how source inspection and experiments diagnose storm-biased missing values in airport weather."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 1
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+library(bench)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 1: Introduction](https://adv-r.hadley.nz/introduction.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn why R's vectorised, functional, copy-on-modify, and object-oriented foundations fit data science, and how two meta-techniques, reading source code and running small experiments, uncover missing-value and floating-point bugs.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `introduction`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Introduction"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named introduction. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Introduction\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Despite its sometimes frustrating quirks, R is, at its heart, an elegant and beautiful language, well tailored for data science. Because R is free, open source, and available on every major platform, anyone can replicate an analysis recorded in `analysis.qmd` and tracked with Git.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[lobstr](https://lobstr.r-lib.org/)**, **[sloop](https://sloop.r-lib.org/)**, and **[bench](https://bench.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, sloop, and bench, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+library(bench)
+```
+
+###
+
+*Advanced R* is about R the programming language rather than R the data analysis tool, teaching the foundations used to build the **tidyverse** packages. Alongside **nycflights13** for real flight and weather tables, **lobstr**, **sloop**, and **bench** inspect memory addresses, object systems, and execution speed.
+
+## Why R works
+
+R brings deep-seated language support for data analysis, functional programming, object-oriented systems, and metaprogramming, alongside real trade-offs in speed and memory. This topic tests each foundation on `flights` from **nycflights13** and discovers why its 19 columns split into two distinct memory bands.
+
+### Exercise 1
+
+Start a new chunk that prints `flights` and then reports its exact memory footprint in bytes with `as.numeric(obj_size(flights))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that prints flights and then reports its exact memory footprint in bytes with as.numeric(obj_size(flights)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-1-answer
+#| echo: true
+flights
+as.numeric(obj_size(flights))
+```
+
+###
+
+Deep-seated language support for data analysis includes missing values, data frames, and vectorisation. Holding all 336,776 flights and 19 columns of `flights` in memory takes 40,650,048 bytes, or 40.65 MB.
+
+### Exercise 2
+
+Replace the code in that chunk to compare vectorised arithmetic against an R `for` loop across all 336,776 flights. Store `d <- flights$distance` and `t <- flights$air_time`, then call `bench::mark(iterations = 5, filter_gc = FALSE)` on `vectorised = d / (t / 60)` and a `for_loop` block that pre-allocates `out <- numeric(length(d))` and fills `out[i] <- d[i] / (t[i] / 60)` over `seq_along(d)`. Keep only `expression`, `median`, and `mem_alloc` with `select()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare vectorised arithmetic against an R for loop across all 336,776 flights. Store d <- flights$distance and t <- flights$air_time, then call bench::mark(iterations = 5, filter_gc = FALSE) on vectorised = d / (t / 60) and a for_loop block that pre-allocates out <- numeric(length(d)) and fills out[i] <- d[i] / (t[i] / 60) over seq_along(d). Keep only expression, median, and mem_alloc with select(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-2-answer
+#| echo: true
+d <- flights$distance
+t <- flights$air_time
+
+bench::mark(
+  vectorised = d / (t / 60),
+  for_loop = {
+    out <- numeric(length(d))
+    for (i in seq_along(d)) {
+      out[i] <- d[i] / (t[i] / 60)
+    }
+    out
+  },
+  iterations = 5,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+R is not a particularly fast programming language, and poorly written R code can be terribly slow, yet R connects easily to high-performance languages like C, Fortran, and C++. Vectorised division delegates the loop over all 336,776 elements to compiled C code, running well over ten times faster than the R `for` loop while allocating 2.57 MB for the result vector.
+
+### Exercise 3
+
+Replace the code in that chunk to pass `flights` and `typeof` to `map_chr()` from **[purrr](https://purrr.tidyverse.org/)**, convert the result with `enframe(name = "column", value = "type")`, and count how many columns have each base type in descending order. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to pass flights and typeof to map_chr() from purrr, convert the result with enframe(name = \"column\", value = \"type\"), and count how many columns have each base type in descending order. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-3-answer
+#| echo: true
+map_chr(flights, typeof) |>
+  enframe(name = "column", value = "type") |>
+  count(type, sort = TRUE)
+```
+
+###
+
+The R language is functional at heart, where functions that are simple individually become powerful when composed together. Passing `typeof()` directly to `map_chr()` shows that all 19 columns of `flights` rest on three underlying vector types: 8 `integer`, 7 `double`, and 4 `character`.
+
+### Exercise 4
+
+Replace the code in that chunk to test why metaprogramming in **[dplyr](https://dplyr.tidyverse.org/)** is a double-edged sword. Assign `hour <- 5`, then create a one-row tibble with `ambiguous = nrow(filter(flights, hour == hour))` and `explicit = nrow(filter(flights, hour == .env$hour))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test why metaprogramming in dplyr is a double-edged sword. Assign hour <- 5, then create a one-row tibble with ambiguous = nrow(filter(flights, hour == hour)) and explicit = nrow(filter(flights, hour == .env$hour)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-4-answer
+#| echo: true
+hour <- 5
+
+tibble(
+  ambiguous = nrow(filter(flights, hour == hour)),
+  explicit = nrow(filter(flights, hour == .env$hour))
+)
+```
+
+###
+
+R's metaprogramming powers succinct domain-specific languages like **dplyr** and **[ggplot2](https://ggplot2.tidyverse.org/)**, yet tricks that save typing can fail in unexpected ways when names collide. Because `flights` already has an `hour` column, `hour == hour` compares that column to itself and keeps all 336,776 rows instead of the 1,953 flights scheduled in the 5 a.m. hour.
+
+### Exercise 5
+
+Replace the code in that chunk to test how R copies objects in memory with **lobstr**. Assign `f1 <- flights` and `f2 <- f1`, then return a one-row tibble with `same_addr = obj_addr(f1) == obj_addr(f2)`, `size_one = as.numeric(obj_size(f1))`, and `size_both = as.numeric(obj_size(f1, f2))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test how R copies objects in memory with lobstr. Assign f1 <- flights and f2 <- f1, then return a one-row tibble with same_addr = obj_addr(f1) == obj_addr(f2), size_one = as.numeric(obj_size(f1)), and size_both = as.numeric(obj_size(f1, f2)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-5-answer
+#| echo: true
+f1 <- flights
+f2 <- f1
+
+tibble(
+  same_addr = obj_addr(f1) == obj_addr(f2),
+  size_one = as.numeric(obj_size(f1)),
+  size_both = as.numeric(obj_size(f1, f2))
+)
+```
+
+###
+
+R's copy-on-modify semantics make it substantially easier to reason about code because bindings point to immutable values until one is changed. Before any modification, `f1` and `f2` share the exact same memory address (`same_addr` is `TRUE`), so `size_both` stays 40,650,048 bytes with zero bytes duplicated.
+
+### Exercise 6
+
+Update that chunk by adding `f2$dep_delay <- f2$dep_delay + 1` right after `f2 <- f1`. Then return a one-row tibble with `same_df = obj_addr(f1) == obj_addr(f2)`, `same_carrier = obj_addr(f1$carrier) == obj_addr(f2$carrier)`, `same_delay = obj_addr(f1$dep_delay) == obj_addr(f2$dep_delay)`, and `extra_bytes = as.numeric(obj_size(f1, f2)) - as.numeric(obj_size(f1))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-6
+#| echo: false
+learnr2::question(
+  "Update that chunk by adding f2$dep_delay <- f2$dep_delay + 1 right after f2 <- f1. Then return a one-row tibble with same_df = obj_addr(f1) == obj_addr(f2), same_carrier = obj_addr(f1$carrier) == obj_addr(f2$carrier), same_delay = obj_addr(f1$dep_delay) == obj_addr(f2$dep_delay), and extra_bytes = as.numeric(obj_size(f1, f2)) - as.numeric(obj_size(f1)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-6-answer
+#| echo: true
+f1 <- flights
+f2 <- f1
+f2$dep_delay <- f2$dep_delay + 1
+
+tibble(
+  same_df = obj_addr(f1) == obj_addr(f2),
+  same_carrier = obj_addr(f1$carrier) == obj_addr(f2$carrier),
+  same_delay = obj_addr(f1$dep_delay) == obj_addr(f2$dep_delay),
+  extra_bytes = as.numeric(obj_size(f1, f2)) - as.numeric(obj_size(f1))
+)
+```
+
+###
+
+An advanced R programmer builds a concrete intuition for which operations allocate memory rather than guessing. Modifying `f2$dep_delay` copies only that single column (`extra_bytes` is 2,694,680 bytes, or 2.69 MB), while untouched columns like `carrier` remain shared between `f1` and `f2` (`same_carrier` is `TRUE`).
+
+### Exercise 7
+
+Replace the code in that chunk to inspect the base type, class, and object-oriented system of every column in `flights` using `otype()` from **sloop**. Build a tibble with `column = names(flights)`, `type = map_chr(flights, typeof)`, `class = map_chr(flights, \(x) paste(class(x), collapse = "/"))`, and `oo_system = map_chr(flights, otype)`, and print all 19 rows with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect the base type, class, and object-oriented system of every column in flights using otype() from sloop. Build a tibble with column = names(flights), type = map_chr(flights, typeof), class = map_chr(flights, \\(x) paste(class(x), collapse = \"/\")), and oo_system = map_chr(flights, otype), and print all 19 rows with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-7-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = map_chr(flights, typeof),
+  class = map_chr(flights, \(x) paste(class(x), collapse = "/")),
+  oo_system = map_chr(flights, otype)
+) |>
+  print(n = 19)
+```
+
+###
+
+R offers a rich variety of object-oriented systems, with S3 the most common alongside base types, S4, and **[R6](https://r6.r-lib.org/)**. Eighteen columns of `flights` are plain `base` vectors, while `time_hour` is an `S3` object of class `POSIXct/POSIXt` stored underneath as a `double` vector of seconds.
+
+### Exercise 8
+
+Add two columns to that tibble: `bytes = map_dbl(flights, \(x) as.numeric(obj_size(x)))` and `n_distinct = map_int(flights, n_distinct)`. Sort the rows from largest `bytes` to smallest before `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-8
+#| echo: false
+learnr2::question(
+  "Add two columns to that tibble: bytes = map_dbl(flights, \\(x) as.numeric(obj_size(x))) and n_distinct = map_int(flights, n_distinct). Sort the rows from largest bytes to smallest before print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-8-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = map_chr(flights, typeof),
+  class = map_chr(flights, \(x) paste(class(x), collapse = "/")),
+  oo_system = map_chr(flights, otype),
+  bytes = map_dbl(flights, \(x) as.numeric(obj_size(x))),
+  n_distinct = map_int(flights, n_distinct)
+) |>
+  arrange(desc(bytes)) |>
+  print(n = 19)
+```
+
+###
+
+Every `integer` column takes 1,347,152 bytes (4 bytes per row) and every `double` column takes 2,694,256 bytes (8 bytes per row, plus 536 bytes of S3 attributes on `time_hour`). Even `origin` and `carrier` sit right at 2,694,424 and 2,695,152 bytes because R's global string pool stores each unique string once and puts one 8-byte pointer in each row, pushing `tailnum` with its 4,044 tail numbers to 2,920,720 bytes.
+
+### Exercise 9
+
+Notice that `year`, `month`, `day`, and `dep_time` are `integer` while `dep_delay`, `arr_delay`, `air_time`, `distance`, `hour`, and `minute` are `double`. Replace the code in that chunk to test whether all six plain `double` columns hold only whole numbers (`x == trunc(x)` ignoring `NA`), and compute a one-row tibble with `all_whole`, `original_mb`, `compact_mb`, `saved_mb`, and `saved_pct` (each rounded to 1 decimal place) when those six columns are converted with `as.integer()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-9
+#| echo: false
+learnr2::question(
+  "Notice that year, month, day, and dep_time are integer while dep_delay, arr_delay, air_time, distance, hour, and minute are double. Replace the code in that chunk to test whether all six plain double columns hold only whole numbers (x == trunc(x) ignoring NA), and compute a one-row tibble with all_whole, original_mb, compact_mb, saved_mb, and saved_pct (each rounded to 1 decimal place) when those six columns are converted with as.integer(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-9-answer
+#| echo: true
+dbl_cols <- c("dep_delay", "arr_delay", "air_time", "distance", "hour", "minute")
+f_compact <- flights |> mutate(across(all_of(dbl_cols), as.integer))
+
+tibble(
+  all_whole = all(map_lgl(flights[dbl_cols], \(x) all(x == trunc(x), na.rm = TRUE))),
+  original_mb = round(as.numeric(obj_size(flights)) / 1e6, 1),
+  compact_mb = round(as.numeric(obj_size(f_compact)) / 1e6, 1),
+  saved_mb = round((as.numeric(obj_size(flights)) - as.numeric(obj_size(f_compact))) / 1e6, 1),
+  saved_pct = round(100 * (1 - as.numeric(obj_size(f_compact)) / as.numeric(obj_size(flights))), 1)
+)
+```
+
+###
+
+Inconsistency is rife across contributed packages and even within base R, where numeric literals like `1` default to `double` unless suffixed with `L`. All six plain `double` columns in `flights` hold exclusively whole numbers (`all_whole` is `TRUE`), so converting them to `integer` shrinks `flights` from 40.7 MB to 32.6 MB, saving 8.1 MB, or 19.9% of the table.
+
+### Exercise 10
+
+Replace the code in that chunk to build a clean 19-row table of column sizes for plotting: `column = names(flights)`, `type = str_to_title(map_chr(flights, typeof))`, and `mb = round(map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6), 2)`, arranged from largest `mb` to smallest and printed with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: why-r-works-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build a clean 19-row table of column sizes for plotting: column = names(flights), type = str_to_title(map_chr(flights, typeof)), and mb = round(map_dbl(flights, \\(x) as.numeric(obj_size(x)) / 1e6), 2), arranged from largest mb to smallest and printed with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-10-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = str_to_title(map_chr(flights, typeof)),
+  mb = round(map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6), 2)
+) |>
+  arrange(desc(mb)) |>
+  print(n = 19)
+```
+
+###
+
+Title-casing `type` beforehand ensures the plot legend will read `Character`, `Double`, and `Integer` rather than raw lowercase code tokens. Every column falls cleanly at 1.35 MB for `Integer` or 2.69 to 2.92 MB for `Double` and `Character`.
+
+### Exercise 11
+
+Pipe that unrounded column-size table (`mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6)`) into **ggplot2** to plot `mb` on the x-axis against `fct_reorder(column, mb)` from **[forcats](https://forcats.tidyverse.org/)** on the y-axis using `geom_point()`, colored by `type`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: why-r-works-11
+#| echo: false
+learnr2::question(
+  "Pipe that unrounded column-size table (mb = map_dbl(flights, \\(x) as.numeric(obj_size(x)) / 1e6)) into ggplot2 to plot mb on the x-axis against fct_reorder(column, mb) from forcats on the y-axis using geom_point(), colored by type. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-11-answer
+#| echo: true
+#| fig-alt: "Dot plot of memory footprint in megabytes for each of the 19 columns in flights, colored by base type. Eight Integer columns line up vertically at 1.35 MB on the left, ten Double and Character columns line up vertically near 2.69 MB on the right, and tailnum sits slightly further right at 2.92 MB."
+tibble(
+  column = names(flights),
+  type = str_to_title(map_chr(flights, typeof)),
+  mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6)
+) |>
+  ggplot(aes(x = mb, y = fct_reorder(column, mb), color = type)) +
+  geom_point()
+```
+
+###
+
+The two vertical walls of points make R's vector layout visible at a glance: 4-byte integers at 1.35 MB and 8-byte doubles and string pointers at 2.69 MB. Because the x-axis begins just below 1.35 instead of 0, the 2-to-1 ratio between those two bands looks wider than double.
+
+### Exercise 12
+
+Improve the plot. Add horizontal segments from `0` to `mb` with `geom_segment()`, start the x-axis at `0` with ` MB` tick labels using `scales::label_number(suffix = " MB")` from **[scales](https://scales.r-lib.org/)**, and give the plot a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: why-r-works-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add horizontal segments from 0 to mb with geom_segment(), start the x-axis at 0 with MB tick labels using scales::label_number(suffix = \" MB\") from scales, and give the plot a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: why-r-works-12-answer
+#| echo: true
+#| fig-alt: "Lollipop chart starting at 0 MB showing the memory footprint of all 19 columns in nycflights13 flights, colored by base type. Eight Integer columns extend to 1.35 MB, seven Double columns and three Character columns extend twice as far to 2.69 to 2.70 MB, and tailnum reaches 2.92 MB."
+tibble(
+  column = names(flights),
+  type = str_to_title(map_chr(flights, typeof)),
+  mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6)
+) |>
+  mutate(column = fct_reorder(column, mb)) |>
+  ggplot(aes(x = mb, y = column, color = type)) +
+  geom_segment(aes(x = 0, xend = mb, yend = column), linewidth = 0.6) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(
+    limits = c(0, 3.1),
+    labels = scales::label_number(suffix = " MB")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Memory Footprint of Columns in NYC Flights",
+    subtitle = "Integers use 1.35 MB (4 bytes per row), while doubles and pooled strings\nuse twice as much at 2.69 to 2.92 MB",
+    x = "Memory footprint",
+    y = NULL,
+    color = "Base type",
+    caption = "Source: nycflights13 package (336,776 flights, 2013), measured with lobstr::obj_size()"
+  )
+```
+
+###
+
+Anchoring the x-axis at `0 MB` shows the true 2-to-1 ratio between 8-byte columns (2.69 MB) and 4-byte `Integer` columns (1.35 MB). Notice how `tailnum` adds only 0.23 MB beyond `origin` despite having 4,044 unique strings instead of 3, because R's string pool stores each distinct tail number once.
+
+### Exercise 13
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Compare column memory footprints in flights
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: why-r-works-13
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Compare column memory footprints in flights In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+8b4f1c2 (HEAD -> main, origin/main) Compare column memory footprints in flights
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Compared to other programming communities, the R community focuses heavily on results over software engineering habits, and too few users rely on source code control. Committing after each finished analysis gives you a clean checkpoint before starting a new question.
+
+## Learning R deeply
+
+Chapter 1 highlights two meta-techniques for mastering R, reading source code and adopting a scientific mindset, paired with building minimal reproducible examples when code misbehaves. This topic applies all three to `weather` from **nycflights13**, uncovering both a floating-point comparison trap and why dropping missing values erases two-thirds of New York City's 2013 rainfall.
+
+### Exercise 1
+
+Start a new chunk that prints `weather` and then summarizes `mean_temp = mean(temp)`, `mean_pressure = mean(pressure)`, and `total_precip = round(sum(precip), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that prints weather and then summarizes mean_temp = mean(temp), mean_pressure = mean(pressure), and total_precip = round(sum(precip), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-1-answer
+#| echo: true
+weather
+
+weather |>
+  summarize(
+    mean_temp = mean(temp),
+    mean_pressure = mean(pressure),
+    total_precip = round(sum(precip), 1)
+  )
+```
+
+###
+
+There are two meta-techniques that are tremendously helpful for improving your skills as an R programmer: reading source code and adopting a scientific mindset. Across the 26,115 hourly weather reports, `total_precip` sums cleanly to 116.7 inches, while both `mean_temp` and `mean_pressure` return `NA`.
+
+### Exercise 2
+
+Replace the code in that chunk to read the source code of `mean()` and its default method `mean.default()` by printing `mean` and `mean.default` without parentheses. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to read the source code of mean() and its default method mean.default() by printing mean and mean.default without parentheses. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-2-answer
+#| echo: true
+mean
+mean.default
+```
+
+###
+
+Reading source code is important because it helps you write better code, and a great place to start is the functions you use most often. Printing `mean` shows S3 dispatch via `UseMethod("mean")`, while `mean.default` shows `na.rm = FALSE` by default, stripping `NA` values with `x <- x[!is.na(x)]` only when `isTRUE(na.rm)` before calling `.Internal(mean(x))`.
+
+### Exercise 3
+
+Replace the code in that chunk to count missing values across all 15 columns of `weather`: pass `weather` and `\(x) sum(is.na(x))` to `map_int()`, convert with `enframe(name = "column", value = "n_missing")`, keep rows where `n_missing > 0`, and sort from largest to smallest. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to count missing values across all 15 columns of weather: pass weather and \\(x) sum(is.na(x)) to map_int(), convert with enframe(name = \"column\", value = \"n_missing\"), keep rows where n_missing > 0, and sort from largest to smallest. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-3-answer
+#| echo: true
+map_int(weather, \(x) sum(is.na(x))) |>
+  enframe(name = "column", value = "n_missing") |>
+  filter(n_missing > 0) |>
+  arrange(desc(n_missing))
+```
+
+###
+
+Only 1 missing value out of 26,115 rows caused `mean(temp)` to return `NA`, whereas `pressure` (sea-level pressure in millibars) is missing in 2,729 rows, or 10.4% of the dataset. Notice that `precip` and `visib` do not appear in the table because neither has any missing values.
+
+### Exercise 4
+
+Why is `pressure` missing in 2,729 hours? Adopt a scientific mindset and test the hypothesis that `pressure` is missing at random rather than tied to bad weather. Replace the code in that chunk to add `missing_pressure = is.na(pressure)` to `weather` and summarize `hours = n()`, `pct_rainy = round(mean(precip > 0), 3)`, `mean_visib = round(mean(visib), 2)`, and `total_precip = round(sum(precip), 1)`, grouped with `.by = missing_pressure`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-4
+#| echo: false
+learnr2::question(
+  "Why is pressure missing in 2,729 hours? Adopt a scientific mindset and test the hypothesis that pressure is missing at random rather than tied to bad weather. Replace the code in that chunk to add missing_pressure = is.na(pressure) to weather and summarize hours = n(), pct_rainy = round(mean(precip > 0), 3), mean_visib = round(mean(visib), 2), and total_precip = round(sum(precip), 1), grouped with .by = missing_pressure. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-4-answer
+#| echo: true
+weather |>
+  mutate(missing_pressure = is.na(pressure)) |>
+  summarize(
+    hours = n(),
+    pct_rainy = round(mean(precip > 0), 3),
+    mean_visib = round(mean(visib), 2),
+    total_precip = round(sum(precip), 1),
+    .by = missing_pressure
+  )
+```
+
+###
+
+If you do not understand how something works, you should develop a hypothesis, design some experiments, run them, and record the results. The random-missingness hypothesis fails dramatically: rain is falling in 34.2% of hours missing `pressure` versus 3.5% of hours with `pressure`, and those 2,729 hours contain 77.2 of all 116.7 inches of rain, or 66.1%.
+
+### Exercise 5
+
+Airport stations issue routine hourly reports (with sea-level pressure and tenths-of-Celsius temperatures) plus special storm reports (`SPECI`) when weather worsens, which omit sea-level pressure and often record temperature only to the nearest whole degree Celsius. Test this second hypothesis: drop the 1 row missing `temp`, compute `temp_c = (temp - 32) * 5 / 9`, `whole_c = temp_c == round(temp_c)`, and `missing_pressure = is.na(pressure)`, and summarize `hours = n()`, `n_whole_c = sum(whole_c)`, and `pct_whole_c = round(mean(whole_c), 2)` by `missing_pressure`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-5
+#| echo: false
+learnr2::question(
+  "Airport stations issue routine hourly reports (with sea-level pressure and tenths-of-Celsius temperatures) plus special storm reports (SPECI) when weather worsens, which omit sea-level pressure and often record temperature only to the nearest whole degree Celsius. Test this second hypothesis: drop the 1 row missing temp, compute temp_c = (temp - 32) * 5 / 9, whole_c = temp_c == round(temp_c), and missing_pressure = is.na(pressure), and summarize hours = n(), n_whole_c = sum(whole_c), and pct_whole_c = round(mean(whole_c), 2) by missing_pressure. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-5-answer
+#| echo: true
+weather |>
+  filter(!is.na(temp)) |>
+  mutate(
+    temp_c = (temp - 32) * 5 / 9,
+    whole_c = temp_c == round(temp_c),
+    missing_pressure = is.na(pressure)
+  ) |>
+  summarize(
+    hours = n(),
+    n_whole_c = sum(whole_c),
+    pct_whole_c = round(mean(whole_c), 2),
+    .by = missing_pressure
+  )
+```
+
+###
+
+When `pressure` is recorded, 11% of temperatures land on a whole Celsius degree, right near the 10% expected by chance across ten tenths of a degree. When `pressure` is missing, that share rises to 28% (765 of 2,728 hours), yet nearly three-quarters of those storm hours still tested `FALSE` under `temp_c == round(temp_c)`.
+
+### Exercise 6
+
+Inspect the storm hours where `temp_c == round(temp_c)` returned `FALSE`. Replace the code in that chunk to filter `weather` to `!is.na(temp)`, compute `temp_c = (temp - 32) * 5 / 9` and `rounded = round(temp_c)`, filter to `is.na(pressure)` and `temp_c != rounded`, count `temp`, `temp_c`, and `rounded` with `sort = TRUE`, and keep the top 8 rows with `slice_head(n = 8)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-6
+#| echo: false
+learnr2::question(
+  "Inspect the storm hours where temp_c == round(temp_c) returned FALSE. Replace the code in that chunk to filter weather to !is.na(temp), compute temp_c = (temp - 32) * 5 / 9 and rounded = round(temp_c), filter to is.na(pressure) and temp_c != rounded, count temp, temp_c, and rounded with sort = TRUE, and keep the top 8 rows with slice_head(n = 8). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-6-answer
+#| echo: true
+weather |>
+  filter(!is.na(temp)) |>
+  mutate(
+    temp_c = (temp - 32) * 5 / 9,
+    rounded = round(temp_c)
+  ) |>
+  filter(is.na(pressure), temp_c != rounded) |>
+  count(temp, temp_c, rounded, sort = TRUE) |>
+  slice_head(n = 8)
+```
+
+###
+
+Look at the top five rows: `64.4`, `73.4`, `33.8`, `57.2`, and `71.6` °F convert to `temp_c` values that print as `18`, `23`, `1.000`, `14`, and `22`, matching `rounded` visually while failing `temp_c == rounded`! Our code had a floating-point bug hiding hundreds of whole-Celsius storm reports.
+
+### Exercise 7
+
+Build a minimal reproducible example, or *reprex*, with no external dataset to see why `33.8` and `64.4` failed `==`. Replace the code in that chunk to set `f <- c(32.0, 33.8, 50.0, 64.4)` and `c_deg <- (f - 32) * 5 / 9`, and return a tibble with `f`, `c_deg`, `equal = c_deg == round(c_deg)`, and `diff = c_deg - round(c_deg)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-7
+#| echo: false
+learnr2::question(
+  "Build a minimal reproducible example, or reprex, with no external dataset to see why 33.8 and 64.4 failed ==. Replace the code in that chunk to set f <- c(32.0, 33.8, 50.0, 64.4) and c_deg <- (f - 32) * 5 / 9, and return a tibble with f, c_deg, equal = c_deg == round(c_deg), and diff = c_deg - round(c_deg). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-7-answer
+#| echo: true
+f <- c(32.0, 33.8, 50.0, 64.4)
+c_deg <- (f - 32) * 5 / 9
+
+tibble(
+  f = f,
+  c_deg = c_deg,
+  equal = c_deg == round(c_deg),
+  diff = c_deg - round(c_deg)
+)
+```
+
+###
+
+Spending time creating a *reproducible example*, or reprex, with **[reprex](https://reprex.tidyverse.org/)** helps others help you and often leads to a solution on your own because stripping away `weather` exposes the root cause. Binary floating point cannot store `33.8` or `64.4` exact to infinite precision, leaving residuals of `-1.55e-15` and `3.55e-15` that make `==` return `FALSE`.
+
+### Exercise 8
+
+Replace the code in that chunk to read the source code of `near()` from **dplyr** by printing `near` without parentheses, and then evaluate `near(c_deg, round(c_deg))` on `c_deg <- (c(32.0, 33.8, 50.0, 64.4) - 32) * 5 / 9`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to read the source code of near() from dplyr by printing near without parentheses, and then evaluate near(c_deg, round(c_deg)) on c_deg <- (c(32.0, 33.8, 50.0, 64.4) - 32) * 5 / 9. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-8-answer
+#| echo: true
+near
+c_deg <- (c(32.0, 33.8, 50.0, 64.4) - 32) * 5 / 9
+near(c_deg, round(c_deg))
+```
+
+###
+
+Reading `near()`'s one-line body shows there is no mystery inside: `abs(x - y) < tol`, with `tol` defaulting to `.Machine$double.eps^0.5`, roughly `1.49e-8`. Because `1.55e-15` and `3.55e-15` sit seven orders of magnitude below that tolerance, all four temperatures now return `TRUE`.
+
+### Exercise 9
+
+Re-run the storm-report experiment on `weather` comparing `==` against `near()`. Replace the code in that chunk to filter to `!is.na(temp)`, compute `temp_c = (temp - 32) * 5 / 9`, `exact_whole = temp_c == round(temp_c)`, `near_whole = near(temp_c, round(temp_c))`, and `missing_pressure = is.na(pressure)`, and summarize `hours = n()`, `pct_exact = round(mean(exact_whole), 2)`, `pct_near = round(mean(near_whole), 2)`, and `missed = sum(near_whole & !exact_whole)` by `missing_pressure`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-9
+#| echo: false
+learnr2::question(
+  "Re-run the storm-report experiment on weather comparing == against near(). Replace the code in that chunk to filter to !is.na(temp), compute temp_c = (temp - 32) * 5 / 9, exact_whole = temp_c == round(temp_c), near_whole = near(temp_c, round(temp_c)), and missing_pressure = is.na(pressure), and summarize hours = n(), pct_exact = round(mean(exact_whole), 2), pct_near = round(mean(near_whole), 2), and missed = sum(near_whole & !exact_whole) by missing_pressure. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-9-answer
+#| echo: true
+weather |>
+  filter(!is.na(temp)) |>
+  mutate(
+    temp_c = (temp - 32) * 5 / 9,
+    exact_whole = temp_c == round(temp_c),
+    near_whole = near(temp_c, round(temp_c)),
+    missing_pressure = is.na(pressure)
+  ) |>
+  summarize(
+    hours = n(),
+    pct_exact = round(mean(exact_whole), 2),
+    pct_near = round(mean(near_whole), 2),
+    missed = sum(near_whole & !exact_whole),
+    .by = missing_pressure
+  )
+```
+
+###
+
+When you learn the right answer from an experiment, you are prepared to update your mental model of both R and your data. Replacing `==` with `near()` rescues 779 whole-Celsius storm rows, doubling the whole-Celsius share in missing-`pressure` hours from 28% (`0.28`) to 57% (`0.57`) versus 11% (`0.11`) when `pressure` is present.
+
+### Exercise 10
+
+Because missing `pressure` marks special storm reports, dropping incomplete rows with `na.omit()` or `filter(!is.na(pressure))` selectively deletes bad weather. Replace the code in that chunk to summarize monthly precipitation per airport across all 12 months (`month` 1 to 12): `all_hours = round(sum(precip) / n_distinct(origin), 2)` and `with_pressure = round(sum(precip[!is.na(pressure)]) / n_distinct(origin), 2)`, sorted by `month` and printed with `print(n = 12)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: learning-r-deeply-10
+#| echo: false
+learnr2::question(
+  "Because missing pressure marks special storm reports, dropping incomplete rows with na.omit() or filter(!is.na(pressure)) selectively deletes bad weather. Replace the code in that chunk to summarize monthly precipitation per airport across all 12 months (month 1 to 12): all_hours = round(sum(precip) / n_distinct(origin), 2) and with_pressure = round(sum(precip[!is.na(pressure)]) / n_distinct(origin), 2), sorted by month and printed with print(n = 12). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-10-answer
+#| echo: true
+weather |>
+  summarize(
+    all_hours = round(sum(precip) / n_distinct(origin), 2),
+    with_pressure = round(sum(precip[!is.na(pressure)]) / n_distinct(origin), 2),
+    .by = month
+  ) |>
+  arrange(month) |>
+  print(n = 12)
+```
+
+###
+
+June was the wettest month of 2013 at 8.28 inches per airport, yet keeping only rows with `pressure` cuts June to 2.66 inches (`68%` lost). Summer thunderstorm months suffer worst of all: May drops from 4.57 to 0.94 inches (`79%` lost), and July collapses from 2.93 to 0.27 inches (`91%` lost).
+
+### Exercise 11
+
+Reshape that unrounded monthly summary (`all_hours` and `with_pressure`) with `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** and plot precipitation against `month` as two lines of different colors. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: learning-r-deeply-11
+#| echo: false
+learnr2::question(
+  "Reshape that unrounded monthly summary (all_hours and with_pressure) with pivot_longer() from tidyr and plot precipitation against month as two lines of different colors. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-11-answer
+#| echo: true
+#| fig-alt: "Line chart of monthly precipitation from month 1 to month 12 with two lines, all_hours and with_pressure. The all_hours line sits far above with_pressure in every month, peaking above 8 inches in month 6 while with_pressure reaches only 2.66 inches in month 6 and drops near zero in month 7."
+weather |>
+  summarize(
+    all_hours = sum(precip) / n_distinct(origin),
+    with_pressure = sum(precip[!is.na(pressure)]) / n_distinct(origin),
+    .by = month
+  ) |>
+  pivot_longer(
+    c(all_hours, with_pressure),
+    names_to = "subset",
+    values_to = "precip_in"
+  ) |>
+  ggplot(aes(x = month, y = precip_in, color = subset)) +
+  geom_line()
+```
+
+###
+
+The gap between the two lines yawns widest from May through September, when sudden convective storms trigger special `SPECI` weather reports without sea-level pressure. Removing `NA` rows on an unrelated variable turns New York City's wet summer into an apparent drought.
+
+### Exercise 12
+
+Improve the plot. Add points on each month with `geom_point()`, label the x-axis with abbreviated month names (`month.abb`), format the y-axis ticks in inches with `scales::label_number(suffix = " in")` from **scales**, label the two lines `"All hours"` and `"Hours with pressure"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: learning-r-deeply-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points on each month with geom_point(), label the x-axis with abbreviated month names (month.abb), format the y-axis ticks in inches with scales::label_number(suffix = \" in\") from scales, label the two lines \"All hours\" and \"Hours with pressure\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: learning-r-deeply-12-answer
+#| echo: true
+#| fig-alt: "Line and point chart of monthly average precipitation per airport at New York City airports in 2013, comparing All hours against Hours with pressure from Jan to Dec. All hours totals 38.9 inches for the year with a peak of 8.28 inches in Jun, while Hours with pressure totals 13.2 inches, losing 68% of Jun rainfall and 91% of Jul rainfall."
+weather |>
+  summarize(
+    all_hours = sum(precip) / n_distinct(origin),
+    with_pressure = sum(precip[!is.na(pressure)]) / n_distinct(origin),
+    .by = month
+  ) |>
+  pivot_longer(
+    c(all_hours, with_pressure),
+    names_to = "subset",
+    values_to = "precip_in"
+  ) |>
+  ggplot(aes(x = month, y = precip_in, color = subset)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:12, labels = month.abb) +
+  scale_y_continuous(labels = scales::label_number(suffix = " in")) +
+  scale_color_discrete(
+    breaks = c("all_hours", "with_pressure"),
+    labels = c("All hours", "Hours with pressure")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Monthly Precipitation at New York City Airports",
+    subtitle = "Dropping the 10% of hours missing sea-level pressure erases two-thirds of 2013 rain,\nincluding 68% in June and 91% in July",
+    x = "Month",
+    y = "Average precipitation per airport",
+    color = NULL,
+    caption = "Source: nycflights13 package, Iowa Environmental Mesonet, 2013"
+  )
+```
+
+###
+
+Setting explicit `breaks` alongside `labels` in `scale_color_discrete()` guarantees that `"All hours"` maps to `all_hours` regardless of alphabetical order. Across all 12 months, those 10.4% of hours without sea-level pressure cut annual rainfall per airport from 38.9 inches to 13.2 inches.
+
+## Summary
+
+This tutorial covered [Chapter 1: Introduction](https://adv-r.hadley.nz/introduction.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned why R's vectorised, functional, copy-on-modify, and object-oriented foundations fit data science, and how two meta-techniques, reading source code and running small experiments, uncover missing-value and floating-point bugs.
+
+To share your own R functions with documentation and automated tests, read [*R Packages*](https://r-pkgs.org/), which teaches package development with **[devtools](https://devtools.r-lib.org/)**, **[roxygen2](https://roxygen2.r-lib.org/)**, **[testthat](https://testthat.r-lib.org/)**, and **[usethis](https://usethis.r-lib.org/)**. For worked solutions to the exercises in *Advanced R*, read [*Advanced R Solutions*](https://advanced-r-solutions.rbind.io/) by Malte Grosser and Henning Bumann.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/introduction/blob/main/analysis.qmd
+```
+
+###
+
+Throughout *Advanced R*, function names carry parentheses like `f()`, variables and parameters appear without them like `g`, and paths end with a slash like `h/`. Keeping that convention in your own comments and commit messages makes technical writing unambiguous.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/introduction/
+```
+
+###
+
+Before posting a question to [Posit Community](https://forum.posit.co/) or [Stack Overflow](https://stackoverflow.com/), update your packages and reduce the problem to a minimal reproducible example with **reprex**. Even when you still need help, showing the small experiments you already ran lets others answer immediately.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "introduction")
+```

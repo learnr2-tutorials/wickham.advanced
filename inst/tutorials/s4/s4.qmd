@@ -1,0 +1,1407 @@
+---
+title: "S4"
+subtitle: "Formal classes, generics, and validators that catch catalog errors in diamonds, and multiple dispatch on sparse matrices."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 15
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+knitr::opts_chunk$set(out.width = "90%")
+library(methods)
+library(Matrix)
+library(tidyverse)
+library(sloop)
+library(lobstr)
+library(bench)
+library(nycflights13)
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 15: S4](https://adv-r.hadley.nz/s4.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to define formal S4 classes with typed slots, prototypes, validators, and accessor generics, and how S4 uses inheritance and multiple dispatch to power sparse and dense matrices.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `s4`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"S4"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named s4. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"S4\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer -> Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+S4 provides a formal approach to functional object-oriented programming whose underlying ideas are similar to S3, while enforcing stricter rules through specialized functions for classes, generics, and methods. An important new component of S4 is the *slot*, a named component of the object accessed with the specialized subsetting operator `@`.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[methods](https://stat.ethz.ch/R-manual/R-devel/library/methods/html/00Index.html)**, **[Matrix](https://cran.r-project.org/package=Matrix)**, **[tidyverse](https://www.tidyverse.org/)**, **[sloop](https://sloop.r-lib.org/)**, **[lobstr](https://lobstr.r-lib.org/)**, **[bench](https://bench.r-lib.org/)**, and **[nycflights13](https://nycflights13.tidyverse.org/)**, in that order, with `#| message: false` so startup messages stay out of the rendered page. Install any package you do not yet have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads methods, Matrix, tidyverse, sloop, lobstr, bench, and nycflights13, in that order, with #| message: false so startup messages stay out of the rendered page. Install any package you do not yet have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(methods)
+library(Matrix)
+library(tidyverse)
+library(sloop)
+library(lobstr)
+library(bench)
+library(nycflights13)
+```
+
+###
+
+All functions related to S4 live in **methods**, which is always available interactively yet may not load automatically when running R in batch mode from `Rscript`. Calling `library(methods)` explicitly signals to the reader that your code uses the S4 object system, and loading **Matrix** before **tidyverse** keeps **[tidyr](https://tidyr.tidyverse.org/)**'s `expand()`, `pack()`, and `unpack()` unmasked.
+
+## Classes, slots, and generics
+
+An informal S3 object is just a base list or vector with a `class` attribute, so nothing stops a caller from storing the wrong type or mismatched vector lengths inside it. This topic builds formal S4 classes, helpers, validators, and generics, then uses them to uncover impossible physical dimensions among the 53,940 stones in `diamonds` from **[ggplot2](https://ggplot2.tidyverse.org/)**.
+
+### Exercise 1
+
+Start a new chunk that creates an informal S3 list `s3_person` with `name = "John Smith"`, `age = "fifty"`, and class `"person_s3"`. Below it, define a formal S4 class `"Person"` with character slot `name` and numeric slot `age`, and construct `john` with `name = "John Smith"` and `age = 50`. Inspect the object types of `s3_person` and `john` using **sloop**, check `john`'s class with `is()`, and extract `john`'s `name` slot. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that creates an informal S3 list s3_person with name = \"John Smith\", age = \"fifty\", and class \"person_s3\". Below it, define a formal S4 class \"Person\" with character slot name and numeric slot age, and construct john with name = \"John Smith\" and age = 50. Inspect the object types of s3_person and john using sloop, check john's class with is(), and extract john's name slot. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-1-answer
+#| echo: true
+s3_person <- structure(list(name = "John Smith", age = "fifty"), class = "person_s3")
+
+setClass("Person",
+  slots = c(
+    name = "character",
+    age = "numeric"
+  )
+)
+
+john <- new("Person", name = "John Smith", age = 50)
+
+sloop::otype(s3_person)
+sloop::otype(john)
+is(john)
+john@name
+```
+
+###
+
+You define an S4 class by calling `setClass()` with the class name and a definition of its slots, then construct new objects from it with `new()`. Whereas `s3_person` silently accepted `"fifty"` as a character `age`, `john` has `otype()` equal to `"S4"` and enforces a numeric `age` slot accessed via `@` (equivalent to `$`) or `slot()` (equivalent to `[[`).
+
+### Exercise 2
+
+Replace the code in that chunk so `"Person"` also supplies a `prototype` defaulting `name` to `NA_character_` and `age` to `NA_real_`. Add a user-facing helper function `Person()` with required `name` and optional `age = NA` that coerces `age` to a double before constructing a `"Person"` object. Inspect the structure of `Person("Hadley")` and `Person("Hadley", age = 37L)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk so \"Person\" also supplies a prototype defaulting name to NA_character_ and age to NA_real_. Add a user-facing helper function Person() with required name and optional age = NA that coerces age to a double before constructing a \"Person\" object. Inspect the structure of Person(\"Hadley\") and Person(\"Hadley\", age = 37L). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-2-answer
+#| echo: true
+setClass("Person",
+  slots = c(
+    name = "character",
+    age = "numeric"
+  ),
+  prototype = list(
+    name = NA_character_,
+    age = NA_real_
+  )
+)
+
+Person <- function(name, age = NA) {
+  age <- as.double(age)
+  new("Person", name = name, age = age)
+}
+
+str(Person("Hadley"))
+str(Person("Hadley", age = 37L))
+```
+
+###
+
+A *prototype* is a list of default values for each slot, and `new()` is a low-level constructor that should always be paired with a user-friendly helper of the same name (`UpperCamelCase` by convention). Coercing `age` to double inside `Person()` lets callers pass an integer like `37L` without worrying about slot storage details, while `Person("Hadley")` defaults `@age` to `NA`.
+
+### Exercise 3
+
+Add a validator for `"Person"` to that chunk so `@name` and `@age` must have the same length, returning `TRUE` when they match and `"@name and @age must be same length"` when they do not. Replace the `str()` calls at the bottom with `Person(c("Ada", "Grace"), age = c(36, 85))` followed by `Person("Hadley", age = c(30, 37))`. Add `#| error: true` to the chunk so the page renders and displays the validation error. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-3
+#| echo: false
+learnr2::question(
+  "Add a validator for \"Person\" to that chunk so @name and @age must have the same length, returning TRUE when they match and \"@name and @age must be same length\" when they do not. Replace the str() calls at the bottom with Person(c(\"Ada\", \"Grace\"), age = c(36, 85)) followed by Person(\"Hadley\", age = c(30, 37)). Add #| error: true to the chunk so the page renders and displays the validation error. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-3-answer
+#| echo: true
+#| error: true
+setClass("Person",
+  slots = c(
+    name = "character",
+    age = "numeric"
+  ),
+  prototype = list(
+    name = NA_character_,
+    age = NA_real_
+  )
+)
+
+Person <- function(name, age = NA) {
+  age <- as.double(age)
+  new("Person", name = name, age = age)
+}
+
+setValidity("Person", function(object) {
+  if (length(object@name) != length(object@age)) {
+    "@name and @age must be same length"
+  } else {
+    TRUE
+  }
+})
+
+Person(c("Ada", "Grace"), age = c(36, 85))
+Person("Hadley", age = c(30, 37))
+```
+
+###
+
+The constructor automatically checks that each slot has the right class, whereas checks involving lengths or multiple slots require a validator registered with `setValidity()`. Once registered, the two-person vector `Person(c("Ada", "Grace"), age = c(36, 85))` succeeds, while `Person("Hadley", age = c(30, 37))` stops with `invalid class "Person" object: @name and @age must be same length`.
+
+### Exercise 4
+
+Remove `#| error: true` and the two test calls from that chunk. Add a `show()` method for `"Person"` that prints the class header (`is(object)[[1]]`) followed by indented `Name` and `Age` lines, plus an S4 getter generic `age()` (without curly braces in the generic) and its `"Person"` method. Construct `john <- Person("John Smith", 50)`, print `john`, call `age(john)`, and check the function type of `age` with **sloop**. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-4
+#| echo: false
+learnr2::question(
+  "Remove #| error: true and the two test calls from that chunk. Add a show() method for \"Person\" that prints the class header (is(object)[[1]]) followed by indented Name and Age lines, plus an S4 getter generic age() (without curly braces in the generic) and its \"Person\" method. Construct john <- Person(\"John Smith\", 50), print john, call age(john), and check the function type of age with sloop. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-4-answer
+#| echo: true
+setClass("Person",
+  slots = c(
+    name = "character",
+    age = "numeric"
+  ),
+  prototype = list(
+    name = NA_character_,
+    age = NA_real_
+  )
+)
+
+Person <- function(name, age = NA) {
+  age <- as.double(age)
+  new("Person", name = name, age = age)
+}
+
+setValidity("Person", function(object) {
+  if (length(object@name) != length(object@age)) {
+    "@name and @age must be same length"
+  } else {
+    TRUE
+  }
+})
+
+setMethod("show", "Person", function(object) {
+  cat(
+    is(object)[[1]], "\n",
+    "  Name: ", paste(object@name, collapse = ", "), "\n",
+    "  Age:  ", paste(object@age, collapse = ", "), "\n",
+    sep = ""
+  )
+})
+
+setGeneric("age", function(x) standardGeneric("age"))
+setMethod("age", "Person", function(x) x@age)
+
+john <- Person("John Smith", 50)
+john
+age(john)
+sloop::ftype(age)
+```
+
+###
+
+To create a new S4 generic, call `setGeneric()` with a function that calls `standardGeneric()` directly without `{}` braces, which avoids triggering a more expensive special case. Here `ftype(age)` returns `c("S4", "generic")`, and `show()` controls how `john` appears when printed by reading its single `object` argument.
+
+### Exercise 5
+
+Add a replacement setter generic `age<-` and its `"Person"` method to that chunk, checking object validity inside the setter before returning the modified object. At the bottom of the chunk, update `age(john) <- 51`, print `age(john)`, and then try `age(john) <- c(51, 52)` with `#| error: true` on the chunk so the page renders and shows how the setter prevents invalid edits. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-5
+#| echo: false
+learnr2::question(
+  "Add a replacement setter generic age<- and its \"Person\" method to that chunk, checking object validity inside the setter before returning the modified object. At the bottom of the chunk, update age(john) <- 51, print age(john), and then try age(john) <- c(51, 52) with #| error: true on the chunk so the page renders and shows how the setter prevents invalid edits. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-5-answer
+#| echo: true
+#| error: true
+setClass("Person",
+  slots = c(
+    name = "character",
+    age = "numeric"
+  ),
+  prototype = list(
+    name = NA_character_,
+    age = NA_real_
+  )
+)
+
+Person <- function(name, age = NA) {
+  age <- as.double(age)
+  new("Person", name = name, age = age)
+}
+
+setValidity("Person", function(object) {
+  if (length(object@name) != length(object@age)) {
+    "@name and @age must be same length"
+  } else {
+    TRUE
+  }
+})
+
+setMethod("show", "Person", function(object) {
+  cat(
+    is(object)[[1]], "\n",
+    "  Name: ", paste(object@name, collapse = ", "), "\n",
+    "  Age:  ", paste(object@age, collapse = ", "), "\n",
+    sep = ""
+  )
+})
+
+setGeneric("age", function(x) standardGeneric("age"))
+setMethod("age", "Person", function(x) x@age)
+
+setGeneric("age<-", function(x, value) standardGeneric("age<-"))
+setMethod("age<-", "Person", function(x, value) {
+  x@age <- as.double(value)
+  validObject(x)
+  x
+})
+
+john <- Person("John Smith", 50)
+age(john) <- 51
+age(john)
+age(john) <- c(51, 52)
+```
+
+###
+
+The validity method is only called automatically by `new()`, so every writeable slot should provide a setter that calls `validObject()` to prevent users from creating invalid objects. Updating `age(john) <- 51` succeeds cleanly, whereas `age(john) <- c(51, 52)` triggers `validObject()` and halts before the broken object can be saved.
+
+### Exercise 6
+
+Remove `#| error: true` and the test calls at the bottom of the `"Person"` chunk so it only defines `"Person"`, `Person()`, its validator, `show()`, `age()`, and `age<-`. Then start a new chunk that prints `diamonds`, which comes with **ggplot2**. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-6
+#| echo: false
+learnr2::question(
+  "Remove #| error: true and the test calls at the bottom of the \"Person\" chunk so it only defines \"Person\", Person(), its validator, show(), age(), and age<-. Then start a new chunk that prints diamonds, which comes with ggplot2. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-6-answer
+#| echo: true
+diamonds
+```
+
+###
+
+`diamonds` contains 53,940 round-cut diamonds with weight (`carat`), `cut`, `price`, physical measurements in millimeters (`x` length, `y` width, `z` depth), and total depth percentage (`depth`). Because an ordinary data frame checks no physical rules across columns, impossible dimensions can sit unnoticed among tens of thousands of rows.
+
+### Exercise 7
+
+Replace `diamonds` in that chunk with a formal S4 vector class `"DiamondBatch"` holding character slot `cut` and numeric slots `carat`, `x`, `y`, `z`, and `depth`, with empty-vector prototypes. Add a validator requiring all six slots to have equal length and requiring `@x`, `@y`, and `@z` to be strictly greater than zero. Below it, try constructing a `"DiamondBatch"` from all 53,940 rows of `diamonds`, adding `#| error: true` so the page renders and displays the error. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-7
+#| echo: false
+learnr2::question(
+  "Replace diamonds in that chunk with a formal S4 vector class \"DiamondBatch\" holding character slot cut and numeric slots carat, x, y, z, and depth, with empty-vector prototypes. Add a validator requiring all six slots to have equal length and requiring @x, @y, and @z to be strictly greater than zero. Below it, try constructing a \"DiamondBatch\" from all 53,940 rows of diamonds, adding #| error: true so the page renders and displays the error. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-7-answer
+#| echo: true
+#| error: true
+setClass("DiamondBatch",
+  slots = c(
+    cut = "character",
+    carat = "numeric",
+    x = "numeric",
+    y = "numeric",
+    z = "numeric",
+    depth = "numeric"
+  ),
+  prototype = list(
+    cut = character(),
+    carat = numeric(),
+    x = numeric(),
+    y = numeric(),
+    z = numeric(),
+    depth = numeric()
+  )
+)
+
+setValidity("DiamondBatch", function(object) {
+  lens <- c(
+    length(object@cut), length(object@carat),
+    length(object@x), length(object@y),
+    length(object@z), length(object@depth)
+  )
+  if (length(unique(lens)) != 1) {
+    return("All slots must have the same length")
+  }
+  if (any(object@x <= 0 | object@y <= 0 | object@z <= 0)) {
+    return("Dimensions @x, @y, and @z must all be positive")
+  }
+  TRUE
+})
+
+new("DiamondBatch",
+  cut = as.character(diamonds$cut),
+  carat = diamonds$carat,
+  x = diamonds$x,
+  y = diamonds$y,
+  z = diamonds$z,
+  depth = diamonds$depth
+)
+```
+
+###
+
+Whereas an informal S3 list would wrap all 53,940 rows without complaint, `new("DiamondBatch", ...)` immediately halts with `Dimensions @x, @y, and @z must all be positive`. A formal S4 validator catches bad records at construction time before any summary or model can use them.
+
+### Exercise 8
+
+Remove `#| error: true` from that chunk. Keep `"DiamondBatch"` and its validator, print the rows of `diamonds` that broke the positive-dimension rule (selecting `carat`, `cut`, `price`, `x`, `y`, `z`, and `depth`), then filter to the strictly positive rows to construct `valid_diamonds` and print `validObject(valid_diamonds)` and `length(valid_diamonds@carat)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-8
+#| echo: false
+learnr2::question(
+  "Remove #| error: true from that chunk. Keep \"DiamondBatch\" and its validator, print the rows of diamonds that broke the positive-dimension rule (selecting carat, cut, price, x, y, z, and depth), then filter to the strictly positive rows to construct valid_diamonds and print validObject(valid_diamonds) and length(valid_diamonds@carat). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-8-answer
+#| echo: true
+setClass("DiamondBatch",
+  slots = c(
+    cut = "character",
+    carat = "numeric",
+    x = "numeric",
+    y = "numeric",
+    z = "numeric",
+    depth = "numeric"
+  ),
+  prototype = list(
+    cut = character(),
+    carat = numeric(),
+    x = numeric(),
+    y = numeric(),
+    z = numeric(),
+    depth = numeric()
+  )
+)
+
+setValidity("DiamondBatch", function(object) {
+  lens <- c(
+    length(object@cut), length(object@carat),
+    length(object@x), length(object@y),
+    length(object@z), length(object@depth)
+  )
+  if (length(unique(lens)) != 1) {
+    return("All slots must have the same length")
+  }
+  if (any(object@x <= 0 | object@y <= 0 | object@z <= 0)) {
+    return("Dimensions @x, @y, and @z must all be positive")
+  }
+  TRUE
+})
+
+diamonds |>
+  filter(x <= 0 | y <= 0 | z <= 0) |>
+  select(carat, cut, price, x, y, z, depth)
+
+pos_diamonds <- diamonds |>
+  filter(x > 0, y > 0, z > 0)
+
+valid_diamonds <- new("DiamondBatch",
+  cut = as.character(pos_diamonds$cut),
+  carat = pos_diamonds$carat,
+  x = pos_diamonds$x,
+  y = pos_diamonds$y,
+  z = pos_diamonds$z,
+  depth = pos_diamonds$depth
+)
+
+validObject(valid_diamonds)
+length(valid_diamonds@carat)
+```
+
+###
+
+Twenty diamonds have `0` recorded for `x`, `y`, or `z`, including 7 dimensionless stones (`0` for all three) priced up to \$18,034 where missing measurements were coded as zero. Removing those 20 rows leaves 53,920 positive-dimension stones that pass `validObject(valid_diamonds)` with `TRUE`.
+
+### Exercise 9
+
+Even strictly positive dimensions can contradict a diamond's geometry: total depth percentage is defined as $200 \times z / (x + y)$. Add an S4 generic `depthError(x, ...)` with `signature = "x"` and a `"DiamondBatch"` method returning `abs(x@depth - 200 * x@z / (x@x + x@y))`. Replace the printed output at the bottom of that chunk with the count of stones in `valid_diamonds` where `depthError(valid_diamonds) > 1` and a tibble of the 10 stones with the largest discrepancy (`cut`, `carat`, `x`, `y`, `z`, `depth`, and `depth_error` rounded to one decimal place). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-9
+#| echo: false
+learnr2::question(
+  "Even strictly positive dimensions can contradict a diamond's geometry: total depth percentage is defined as 200 * z / (x + y). Add an S4 generic depthError(x, ...) with signature = \"x\" and a \"DiamondBatch\" method returning abs(x@depth - 200 * x@z / (x@x + x@y)). Replace the printed output at the bottom of that chunk with the count of stones in valid_diamonds where depthError(valid_diamonds) > 1 and a tibble of the 10 stones with the largest discrepancy (cut, carat, x, y, z, depth, and depth_error rounded to one decimal place). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-9-answer
+#| echo: true
+setClass("DiamondBatch",
+  slots = c(
+    cut = "character",
+    carat = "numeric",
+    x = "numeric",
+    y = "numeric",
+    z = "numeric",
+    depth = "numeric"
+  ),
+  prototype = list(
+    cut = character(),
+    carat = numeric(),
+    x = numeric(),
+    y = numeric(),
+    z = numeric(),
+    depth = numeric()
+  )
+)
+
+setValidity("DiamondBatch", function(object) {
+  lens <- c(
+    length(object@cut), length(object@carat),
+    length(object@x), length(object@y),
+    length(object@z), length(object@depth)
+  )
+  if (length(unique(lens)) != 1) {
+    return("All slots must have the same length")
+  }
+  if (any(object@x <= 0 | object@y <= 0 | object@z <= 0)) {
+    return("Dimensions @x, @y, and @z must all be positive")
+  }
+  TRUE
+})
+
+setGeneric("depthError",
+  function(x, ...) standardGeneric("depthError"),
+  signature = "x"
+)
+setMethod("depthError", "DiamondBatch", function(x, ...) {
+  abs(x@depth - 200 * x@z / (x@x + x@y))
+})
+
+pos_diamonds <- diamonds |>
+  filter(x > 0, y > 0, z > 0)
+
+valid_diamonds <- new("DiamondBatch",
+  cut = as.character(pos_diamonds$cut),
+  carat = pos_diamonds$carat,
+  x = pos_diamonds$x,
+  y = pos_diamonds$y,
+  z = pos_diamonds$z,
+  depth = pos_diamonds$depth
+)
+
+errs <- depthError(valid_diamonds)
+sum(errs > 1)
+
+tibble(
+  cut = valid_diamonds@cut,
+  carat = valid_diamonds@carat,
+  x = valid_diamonds@x,
+  y = valid_diamonds@y,
+  z = valid_diamonds@z,
+  depth = valid_diamonds@depth,
+  depth_error = round(errs, 1)
+) |>
+  arrange(desc(depth_error)) |>
+  slice_head(n = 10)
+```
+
+###
+
+The `signature` argument of `setGeneric()` controls which arguments take part in method dispatch, while keeping `@` slot lookups encapsulated inside the `"DiamondBatch"` method. Eighty positive-dimension diamonds disagree with $200 z / (x + y)$ by more than 1 percentage point, led by a 0.51-carat stone with `z = 31.8` mm (off by 557.5 points) and three `Ideal` stones whose `z` millimeter depth (`1.07`, `1.53`, and `1.41`) copies their `carat` weight.
+
+### Exercise 10
+
+Replace the summary output at the bottom of that chunk with a scatterplot of `z` on the y-axis against average diameter `(x + y) / 2` on the x-axis for all 53,920 stones in `valid_diamonds`, coloring points by whether `depthError(valid_diamonds) > 1`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: classes-slots-and-generics-10
+#| echo: false
+learnr2::question(
+  "Replace the summary output at the bottom of that chunk with a scatterplot of z on the y-axis against average diameter (x + y) / 2 on the x-axis for all 53,920 stones in valid_diamonds, coloring points by whether depthError(valid_diamonds) > 1. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-10-answer
+#| echo: true
+#| fig-alt: "Scatterplot of diamond depth z against average diameter (x + y) / 2 in millimeters for 53,920 positive-dimension diamonds, colored by whether reported depth differs from geometric depth by more than 1 percentage point. Three extreme outliers above 30 mm stretch both axes and compress the other 53,917 diamonds into the lower-left corner."
+tibble(
+  mean_xy = (valid_diamonds@x + valid_diamonds@y) / 2,
+  z = valid_diamonds@z,
+  mismatch = depthError(valid_diamonds) > 1
+) |>
+  ggplot(aes(x = mean_xy, y = z, color = mismatch)) +
+  geom_point()
+```
+
+###
+
+Three extreme typos — `z = 31.8` mm at the top, plus `y = 31.8` mm and `y = 58.9` mm (which copied `depth = 58.9`) on the right — stretch both axes past 30 mm and crush the remaining 53,917 stones into the lower-left corner. Checking `x > 0`, `y > 0`, and `z > 0` caught zeros, yet three misplaced decimal points still distort the entire coordinate range.
+
+### Exercise 11
+
+Improve the plot by filtering out the 3 stones with `y > 20` or `z > 20` mm (leaving 53,917 stones) and arranging rows so the 77 mismatched stones (`depthError > 1`) draw on top of the 53,840 consistent stones rather than hiding underneath them. Color consistent stones light grey and mismatched stones coral red, give human-readable millimeter labels to the axes and clean labels to the legend, apply `theme_minimal()`, and add a title, a subtitle stating what cross-slot validation reveals, and a source caption noting `n = 53,917`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: classes-slots-and-generics-11
+#| echo: false
+learnr2::question(
+  "Improve the plot by filtering out the 3 stones with y > 20 or z > 20 mm (leaving 53,917 stones) and arranging rows so the 77 mismatched stones (depthError > 1) draw on top of the 53,840 consistent stones rather than hiding underneath them. Color consistent stones light grey and mismatched stones coral red, give human-readable millimeter labels to the axes and clean labels to the legend, apply theme_minimal(), and add a title, a subtitle stating what cross-slot validation reveals, and a source caption noting n = 53,917. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: classes-slots-and-generics-11-answer
+#| echo: true
+#| fig-alt: "Scatterplot of depth z against average diameter (x + y) / 2 in millimeters for 53,917 diamonds with dimensions under 20 mm. Grey consistent stones form a tight diagonal band, while 77 coral-red stones with depth discrepancies above 1 percentage point scatter above and below the band, including a flat cluster near z = 1 to 1.6 mm where carat weight was entered as z."
+tibble(
+  x = valid_diamonds@x,
+  y = valid_diamonds@y,
+  z = valid_diamonds@z,
+  mismatch = depthError(valid_diamonds) > 1
+) |>
+  filter(y <= 20, z <= 20) |>
+  mutate(
+    mean_xy = (x + y) / 2,
+    status = if_else(mismatch, "Mismatch (> 1 pct pt)", "Consistent")
+  ) |>
+  arrange(mismatch) |>
+  ggplot(aes(x = mean_xy, y = z, color = status)) +
+  geom_point(alpha = 0.8, size = 1.4) +
+  scale_color_manual(
+    values = c("Consistent" = "grey75", "Mismatch (> 1 pct pt)" = "#D55E00")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Diamond Depth vs. Average Diameter Under S4 Geometry Checks",
+    subtitle = "77 plausible-sized stones still fail 200 * z / (x + y),\nincluding diamonds whose z slot accidentally copied carat weight",
+    x = "Average diameter, (x + y) / 2 (mm)",
+    y = "Depth, z (mm)",
+    color = "Geometry check",
+    caption = "Source: ggplot2 diamonds dataset (n = 53,917, excluding 20 zero-dimension and 3 >20 mm outliers)"
+  )
+```
+
+###
+
+Across the 53,917 plausible-sized stones, the 53,840 consistent diamonds trace a crisp linear wedge near $z \approx 0.62 \times (x + y) / 2$, while 77 mismatched stones scatter above and below — including the flat cluster near `z = 1.0` to `1.6` mm where `carat` was typed into `z`. Encoding cross-slot geometry inside `setValidity()` catches both impossible zeros and column-swap typos automatically.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Validate diamond geometry with S4
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: classes-slots-and-generics-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Validate diamond geometry with S4 In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+8d4b2c1 (HEAD -> main, origin/main) Validate diamond geometry with S4
+3a91e04 Add setup chunk
+1f70c8b Initial commit
+```
+
+###
+
+In R, both class definition and object construction happen at run time, so redefining a class with `setClass()` during interactive work can leave old objects out of sync with the new slots. Rendering `analysis.qmd` in a fresh session builds every class, validator, and object cleanly from top to bottom.
+
+## Inheritance, dispatch, and sparse matrices
+
+S4 extends functional OOP with two powerful features: *multiple inheritance*, where a class has multiple parents, and *multiple dispatch*, where a generic uses the classes of multiple arguments to pick a method. This topic explores how S4 resolves inheritance and multi-argument *signatures*, then measures how **Matrix** uses them to trade off memory and multiplication speed between sparse `"dgCMatrix"` and dense `"dgeMatrix"` objects.
+
+### Exercise 1
+
+Start a new chunk that defines `"Employee"` inheriting from `"Person"` (`contains = "Person"`) with an extra `boss` slot of class `"Person"` and prototype `list(boss = new("Person"))`. Construct `alice` as an `"Employee"` with `name = "Alice"`, `age = 34`, and `boss = Person("Hadley", 45)`, then inspect `is(alice)`, `is(alice, "Person")`, and print `alice`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines \"Employee\" inheriting from \"Person\" (contains = \"Person\") with an extra boss slot of class \"Person\" and prototype list(boss = new(\"Person\")). Construct alice as an \"Employee\" with name = \"Alice\", age = 34, and boss = Person(\"Hadley\", 45), then inspect is(alice), is(alice, \"Person\"), and print alice. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-1-answer
+#| echo: true
+setClass("Employee",
+  contains = "Person",
+  slots = c(
+    boss = "Person"
+  ),
+  prototype = list(
+    boss = new("Person")
+  )
+)
+
+alice <- new("Employee", name = "Alice", age = 34, boss = Person("Hadley", 45))
+is(alice)
+is(alice, "Person")
+alice
+```
+
+###
+
+The `contains` argument specifies one or more classes from which a subclass inherits slots and behavior, and `is()` reports the full inheritance chain `c("Employee", "Person")`. Because `"Person"` wrote its `show()` method with `is(object)[[1]]` rather than hardcoding `"Person"`, printing `alice` inherits that method and labels her `"Employee"`.
+
+### Exercise 2
+
+Add an S4 generic `describe(x)` to that chunk with a method for `"Person"` returning `paste0(x@name, " (", x@age, ")")` and a fallback method for the pseudo-class `"ANY"` returning `paste0("Object of class ", class(x)[[1]])`. Call `describe(alice)`, `describe(1:5)`, and inspect the signature on which S4 defines the `"Employee"` lookup via `selectMethod("describe", "Employee")@defined`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-2
+#| echo: false
+learnr2::question(
+  "Add an S4 generic describe(x) to that chunk with a method for \"Person\" returning paste0(x@name, \" (\", x@age, \")\") and a fallback method for the pseudo-class \"ANY\" returning paste0(\"Object of class \", class(x)[[1]]). Call describe(alice), describe(1:5), and inspect the signature on which S4 defines the \"Employee\" lookup via selectMethod(\"describe\", \"Employee\")@defined. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-2-answer
+#| echo: true
+setClass("Employee",
+  contains = "Person",
+  slots = c(
+    boss = "Person"
+  ),
+  prototype = list(
+    boss = new("Person")
+  )
+)
+
+alice <- new("Employee", name = "Alice", age = 34, boss = Person("Hadley", 45))
+
+setGeneric("describe", function(x) standardGeneric("describe"))
+setMethod("describe", "Person", function(x) paste0(x@name, " (", x@age, ")"))
+setMethod("describe", "ANY", function(x) paste0("Object of class ", class(x)[[1]]))
+
+describe(alice)
+describe(1:5)
+selectMethod("describe", "Employee")@defined
+```
+
+###
+
+To find the method that gets called, S4 starts at the most specific class of the argument and follows inheritance arrows to the closest defined method, treating *pseudo-classes* like `ANY` (matching any class) and `MISSING` (matching an omitted argument) as fallbacks further away than real classes. Here `selectMethod("describe", "Employee")@defined` resolves one arrow up to `"Person"`, while `1:5` falls back to `"ANY"`.
+
+### Exercise 3
+
+Replace the code in that chunk to explore multiple inheritance: define `"Salaried"` (numeric slot `salary`), `"Hourly"` (numeric slot `rate`), and `"Contractor"` (`contains = c("Salaried", "Hourly")`). Define a generic `paySummary(x)` with methods for `"Salaried"` and `"Hourly"`. Construct `con <- new("Contractor", salary = 80000, rate = 75)`, call `paySummary(con)` before defining a `"Contractor"` method, then define a specific `"Contractor"` method combining both slots and call `paySummary(con)` again. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to explore multiple inheritance: define \"Salaried\" (numeric slot salary), \"Hourly\" (numeric slot rate), and \"Contractor\" (contains = c(\"Salaried\", \"Hourly\")). Define a generic paySummary(x) with methods for \"Salaried\" and \"Hourly\". Construct con <- new(\"Contractor\", salary = 80000, rate = 75), call paySummary(con) before defining a \"Contractor\" method, then define a specific \"Contractor\" method combining both slots and call paySummary(con) again. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-3-answer
+#| echo: true
+setClass("Salaried", slots = c(salary = "numeric"), prototype = list(salary = NA_real_))
+setClass("Hourly", slots = c(rate = "numeric"), prototype = list(rate = NA_real_))
+setClass("Contractor", contains = c("Salaried", "Hourly"))
+
+setGeneric("paySummary", function(x) standardGeneric("paySummary"))
+setMethod("paySummary", "Salaried", function(x) paste0("Salary: ", x@salary))
+setMethod("paySummary", "Hourly", function(x) paste0("Hourly: ", x@rate))
+
+con <- new("Contractor", salary = 80000, rate = 75)
+paySummary(con)
+
+setMethod("paySummary", "Contractor", function(x) {
+  paste0("Salary: ", x@salary, ", Hourly: ", x@rate)
+})
+paySummary(con)
+```
+
+###
+
+When two parent classes sit the same number of arrows away in the method graph, dispatch becomes *ambiguous* and ignores the other parent's data unless you resolve it explicitly. Adding a direct `"Contractor"` method replaces the one-sided `"Salary: 80000"` result with `"Salary: 80000, Hourly: 75"`, illustrating why multiple inheritance demands careful planning.
+
+### Exercise 4
+
+Replace the code in that chunk with an S4 class `"RangedNumeric"` (`RangedNumeric <- setClass(...)`) that inherits from base `"numeric"` (`contains = "numeric"`) with numeric slots `min` and `max` and prototype `structure(numeric(), min = NA_real_, max = NA_real_)`. Construct `rn1 <- RangedNumeric(1:5, min = 0, max = 10)` and print `rn1@min`, `rn1@max`, and `rn1@.Data`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk with an S4 class \"RangedNumeric\" (RangedNumeric <- setClass(...)) that inherits from base \"numeric\" (contains = \"numeric\") with numeric slots min and max and prototype structure(numeric(), min = NA_real_, max = NA_real_). Construct rn1 <- RangedNumeric(1:5, min = 0, max = 10) and print rn1@min, rn1@max, and rn1@.Data. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-4-answer
+#| echo: true
+RangedNumeric <- setClass(
+  "RangedNumeric",
+  contains = "numeric",
+  slots = c(min = "numeric", max = "numeric"),
+  prototype = structure(numeric(), min = NA_real_, max = NA_real_)
+)
+
+rn1 <- RangedNumeric(1:5, min = 0, max = 10)
+rn1@min
+rn1@max
+rn1@.Data
+```
+
+###
+
+When an S4 object inherits from a base type or an S3 class registered via `setOldClass()`, it gains a special virtual slot called `.Data` that holds the underlying vector or S3 object. Here `rn1@.Data` stores `1:5` while `@min` and `@max` carry the formal bounds `0` and `10`.
+
+### Exercise 5
+
+Add a two-argument generic `combineRanges(x, y)` to that chunk to demonstrate multiple dispatch: define one method for `c("RangedNumeric", "RangedNumeric")` that concatenates `@.Data` and widens `@min` and `@max` across both objects, and a second method for `c("RangedNumeric", "numeric")` that concatenates `y` and updates `@min` and `@max` to cover `y`. Construct `rn2 <- RangedNumeric(6:8, min = 5, max = 15)` and call `combineRanges(rn1, rn2)` and `combineRanges(rn1, c(-2, 12))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-5
+#| echo: false
+learnr2::question(
+  "Add a two-argument generic combineRanges(x, y) to that chunk to demonstrate multiple dispatch: define one method for c(\"RangedNumeric\", \"RangedNumeric\") that concatenates @.Data and widens @min and @max across both objects, and a second method for c(\"RangedNumeric\", \"numeric\") that concatenates y and updates @min and @max to cover y. Construct rn2 <- RangedNumeric(6:8, min = 5, max = 15) and call combineRanges(rn1, rn2) and combineRanges(rn1, c(-2, 12)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-5-answer
+#| echo: true
+RangedNumeric <- setClass(
+  "RangedNumeric",
+  contains = "numeric",
+  slots = c(min = "numeric", max = "numeric"),
+  prototype = structure(numeric(), min = NA_real_, max = NA_real_)
+)
+
+setGeneric("combineRanges", function(x, y) standardGeneric("combineRanges"))
+
+setMethod("combineRanges", c("RangedNumeric", "RangedNumeric"), function(x, y) {
+  RangedNumeric(c(x@.Data, y@.Data), min = min(x@min, y@min), max = max(x@max, y@max))
+})
+
+setMethod("combineRanges", c("RangedNumeric", "numeric"), function(x, y) {
+  RangedNumeric(c(x@.Data, y), min = min(x@min, y), max = max(x@max, y))
+})
+
+rn1 <- RangedNumeric(1:5, min = 0, max = 10)
+rn2 <- RangedNumeric(6:8, min = 5, max = 15)
+combineRanges(rn1, rn2)
+combineRanges(rn1, c(-2, 12))
+```
+
+###
+
+In S4, unlike S3, the *signature* passed to `setMethod()` can include multiple arguments, selecting a method from the pair of classes supplied to `x` and `y`. Combining `rn1` with `rn2` dispatches to `c("RangedNumeric", "RangedNumeric")` (`min = 0`, `max = 15`), whereas passing `c(-2, 12)` dispatches to `c("RangedNumeric", "numeric")` (`min = -2`, `max = 12`).
+
+### Exercise 6
+
+Keep that chunk as is, and start a new chunk that builds a real-world S4 sparse matrix `plane_routes` by cross-tabulating aircraft `tailnum` by destination `dest` across `flights` from **nycflights13** (`xtabs(~ tailnum + dest, data = flights, sparse = TRUE)`). Print `sloop::otype(plane_routes)`, `is(plane_routes)`, `dim(plane_routes)`, and `Matrix::nnzero(plane_routes)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-6
+#| echo: false
+learnr2::question(
+  "Keep that chunk as is, and start a new chunk that builds a real-world S4 sparse matrix plane_routes by cross-tabulating aircraft tailnum by destination dest across flights from nycflights13 (xtabs(~ tailnum + dest, data = flights, sparse = TRUE)). Print sloop::otype(plane_routes), is(plane_routes), dim(plane_routes), and Matrix::nnzero(plane_routes). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-6-answer
+#| echo: true
+plane_routes <- xtabs(~ tailnum + dest, data = flights, sparse = TRUE)
+
+sloop::otype(plane_routes)
+is(plane_routes)
+dim(plane_routes)
+Matrix::nnzero(plane_routes)
+```
+
+###
+
+`plane_routes` is a `4,043 × 105` S4 `"dgCMatrix"` from **Matrix** that uses multiple inheritance across six parent classes, including `"CsparseMatrix"`, `"dsparseMatrix"`, `"generalMatrix"`, and `"Matrix"`. Only 44,396 of its 424,515 aircraft-destination cells are non-zero, meaning 89.5% of the matrix is empty.
+
+### Exercise 7
+
+In that chunk, inspect the slot names of `plane_routes` and the lengths of its `@i`, `@p`, and `@x` slots. Convert `plane_routes` to a dense S4 matrix `plane_routes_dense` (`Matrix(as.matrix(plane_routes), sparse = FALSE)`), check `class(plane_routes_dense)`, and compare the exact byte sizes of `plane_routes` and `plane_routes_dense` using `as.numeric(lobstr::obj_size(...))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-7
+#| echo: false
+learnr2::question(
+  "In that chunk, inspect the slot names of plane_routes and the lengths of its @i, @p, and @x slots. Convert plane_routes to a dense S4 matrix plane_routes_dense (Matrix(as.matrix(plane_routes), sparse = FALSE)), check class(plane_routes_dense), and compare the exact byte sizes of plane_routes and plane_routes_dense using as.numeric(lobstr::obj_size(...)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-7-answer
+#| echo: true
+plane_routes <- xtabs(~ tailnum + dest, data = flights, sparse = TRUE)
+slotNames(plane_routes)
+c(i = length(plane_routes@i), p = length(plane_routes@p), x = length(plane_routes@x))
+
+plane_routes_dense <- Matrix(as.matrix(plane_routes), sparse = FALSE)
+class(plane_routes_dense)
+c(
+  sparse_bytes = as.numeric(lobstr::obj_size(plane_routes)),
+  dense_bytes = as.numeric(lobstr::obj_size(plane_routes_dense))
+)
+```
+
+###
+
+A compressed sparse column `"dgCMatrix"` stores only the 44,396 non-zero flight counts in `@x`, their 44,396 zero-based row indices in `@i`, and 106 column pointers in `@p`, totaling `800,528` bytes (0.80 MB). The equivalent dense `"dgeMatrix"` stores all 424,515 entries in `@x` and occupies `3,663,152` bytes (3.66 MB) — 4.58 times as much memory.
+
+### Exercise 8
+
+Add calls at the bottom of that chunk to inspect how **Matrix** converts `%*%` into an S4 generic: check `isGeneric("%*%")`, count `length(findMethods("%*%"))`, and print `@defined` from `selectMethod("%*%", ...)` for `c("dgCMatrix", "dgCMatrix")`, `c("dgCMatrix", "dgeMatrix")`, and `c("dgeMatrix", "dgeMatrix")`. Finally, compute the destination co-occurrence matrix `cooc <- t(plane_routes) %*% plane_routes` and print `class(cooc)` and `dim(cooc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-8
+#| echo: false
+learnr2::question(
+  "Add calls at the bottom of that chunk to inspect how Matrix converts %*% into an S4 generic: check isGeneric(\"%*%\"), count length(findMethods(\"%*%\")), and print @defined from selectMethod(\"%*%\", ...) for c(\"dgCMatrix\", \"dgCMatrix\"), c(\"dgCMatrix\", \"dgeMatrix\"), and c(\"dgeMatrix\", \"dgeMatrix\"). Finally, compute the destination co-occurrence matrix cooc <- t(plane_routes) %*% plane_routes and print class(cooc) and dim(cooc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-8-answer
+#| echo: true
+plane_routes <- xtabs(~ tailnum + dest, data = flights, sparse = TRUE)
+
+isGeneric("%*%")
+length(findMethods("%*%"))
+selectMethod("%*%", c("dgCMatrix", "dgCMatrix"))@defined
+selectMethod("%*%", c("dgCMatrix", "dgeMatrix"))@defined
+selectMethod("%*%", c("dgeMatrix", "dgeMatrix"))@defined
+
+cooc <- t(plane_routes) %*% plane_routes
+class(cooc)
+dim(cooc)
+```
+
+###
+
+Converting an existing base or S3 function with `setGeneric()` turns the original implementation into the fallback `"ANY"` method while letting packages register specialized multi-argument methods — here 73 methods on `%*%`. Multiple dispatch routes two `"dgCMatrix"` inputs to `c("CsparseMatrix", "CsparseMatrix")` so `t(plane_routes) %*% plane_routes` stays a sparse `105 × 105` `"dgCMatrix"`, while mixed or dense pairs route to `"denseMatrix"` methods.
+
+### Exercise 9
+
+Start a new chunk to test whether sparse `"dgCMatrix"` always beats dense `"dgeMatrix"` in multiplication speed and memory. Set `set.seed(1)` and iterate over two non-zero densities, `0.01` (1%) and `0.30` (30%), on a `250 × 250` matrix: construct `sp <- Matrix(m, sparse = TRUE)` and `dn <- Matrix(m, sparse = FALSE)`, benchmark `sp %*% sp` versus `dn %*% dn` with `bench::mark(..., iterations = 10, check = FALSE)`, and return a tibble with `density`, `sparse_kb`, `dense_kb`, and `time_ratio` (median sparse time divided by median dense time). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-9
+#| echo: false
+learnr2::question(
+  "Start a new chunk to test whether sparse \"dgCMatrix\" always beats dense \"dgeMatrix\" in multiplication speed and memory. Set set.seed(1) and iterate over two non-zero densities, 0.01 (1%) and 0.30 (30%), on a 250 x 250 matrix: construct sp <- Matrix(m, sparse = TRUE) and dn <- Matrix(m, sparse = FALSE), benchmark sp %*% sp versus dn %*% dn with bench::mark(..., iterations = 10, check = FALSE), and return a tibble with density, sparse_kb, dense_kb, and time_ratio (median sparse time divided by median dense time). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-9-answer
+#| echo: true
+set.seed(1)
+
+map_dfr(c(0.01, 0.30), function(d) {
+  n <- 250
+  m <- matrix(0, nrow = n, ncol = n)
+  k <- round(n * n * d)
+  m[sample.int(n * n, k)] <- rnorm(k)
+  sp <- Matrix(m, sparse = TRUE)
+  dn <- Matrix(m, sparse = FALSE)
+  bm <- bench::mark(
+    sparse = sp %*% sp,
+    dense = dn %*% dn,
+    iterations = 10,
+    check = FALSE
+  )
+  tibble(
+    density = d,
+    sparse_kb = round(as.numeric(lobstr::obj_size(sp)) / 1000, 1),
+    dense_kb = round(as.numeric(lobstr::obj_size(dn)) / 1000, 1),
+    time_ratio = round(as.numeric(bm$median[1]) / as.numeric(bm$median[2]), 2)
+  )
+})
+```
+
+###
+
+At 1% non-zero density, `"dgCMatrix"` occupies `10.0` kB versus `501.2` kB for `"dgeMatrix"` and multiplies roughly 10 to 20 times faster (`time_ratio` well below `0.10`) by skipping zeros. By 30% density, `"dgCMatrix"` still uses less than half the memory (`227.5` kB versus `501.2` kB), yet sparse multiplication is already several times slower (`time_ratio` well above `1`) because indirect `@i` row-index lookups lose to contiguous BLAS loops.
+
+### Exercise 10
+
+Even the memory advantage of `"dgCMatrix"` eventually disappears as a matrix fills up. Replace the code in that chunk: set `set.seed(1)` and measure `sparse_mb`, `dense_mb`, and `mem_ratio` (`sparse_mb / dense_mb`) across non-zero densities `c(0.01, 0.05, seq(0.10, 1.00, by = 0.10))` for a `500 × 500` matrix using `as.numeric(lobstr::obj_size(...)) / 1e6`. Print the full 12-row tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-10
+#| echo: false
+learnr2::question(
+  "Even the memory advantage of \"dgCMatrix\" eventually disappears as a matrix fills up. Replace the code in that chunk: set set.seed(1) and measure sparse_mb, dense_mb, and mem_ratio (sparse_mb / dense_mb) across non-zero densities c(0.01, 0.05, seq(0.10, 1.00, by = 0.10)) for a 500 x 500 matrix using as.numeric(lobstr::obj_size(...)) / 1e6. Print the full 12-row tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-10-answer
+#| echo: true
+set.seed(1)
+
+densities <- c(0.01, 0.05, seq(0.10, 1.00, by = 0.10))
+
+map_dfr(densities, function(d) {
+  n <- 500
+  m <- matrix(0, nrow = n, ncol = n)
+  k <- round(n * n * d)
+  m[sample.int(n * n, k)] <- rnorm(k)
+  sp <- Matrix(m, sparse = TRUE)
+  dn <- Matrix(m, sparse = FALSE)
+  tibble(
+    density = d,
+    sparse_mb = round(as.numeric(lobstr::obj_size(sp)) / 1e6, 3),
+    dense_mb = round(as.numeric(lobstr::obj_size(dn)) / 1e6, 3),
+    mem_ratio = round(as.numeric(lobstr::obj_size(sp)) / as.numeric(lobstr::obj_size(dn)), 3)
+  )
+}) |>
+  print(n = 12)
+```
+
+###
+
+A `500 × 500` `"dgeMatrix"` always takes `2.001` MB (8 bytes per double across 250,000 cells), whereas `"dgCMatrix"` spends 12 bytes per non-zero entry: 8 bytes in `@x` plus a 4-byte integer row index in `@i`. Because $12 \times d = 8$ at $d = 2/3$, `"dgCMatrix"` crosses `"dgeMatrix"` between 60% (`1.804` MB) and 70% (`2.104` MB) density and reaches `3.004` MB — 50% heavier than dense — at 100% density.
+
+### Exercise 11
+
+Reshape that scaling table so the sparse and dense megabyte sizes sit in one column, and draw a line chart with `density` on the x-axis, memory size on the y-axis, and one colored line per S4 matrix class. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-11
+#| echo: false
+learnr2::question(
+  "Reshape that scaling table so the sparse and dense megabyte sizes sit in one column, and draw a line chart with density on the x-axis, memory size on the y-axis, and one colored line per S4 matrix class. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-11-answer
+#| echo: true
+#| fig-alt: "Line chart of memory size in megabytes against non-zero density from 0.01 to 1.00 for a 500 by 500 sparse dgCMatrix and dense dgeMatrix. Dense storage stays flat at 2.0 MB while sparse storage rises in a straight line from 0.03 MB to 3.0 MB, crossing the dense line near 0.67."
+set.seed(1)
+
+densities <- c(0.01, 0.05, seq(0.10, 1.00, by = 0.10))
+
+map_dfr(densities, function(d) {
+  n <- 500
+  m <- matrix(0, nrow = n, ncol = n)
+  k <- round(n * n * d)
+  m[sample.int(n * n, k)] <- rnorm(k)
+  tibble(
+    density = d,
+    sparse_mb = as.numeric(lobstr::obj_size(Matrix(m, sparse = TRUE))) / 1e6,
+    dense_mb = as.numeric(lobstr::obj_size(Matrix(m, sparse = FALSE))) / 1e6
+  )
+}) |>
+  pivot_longer(c(sparse_mb, dense_mb), names_to = "representation", values_to = "mb") |>
+  ggplot(aes(x = density, y = mb, color = representation)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+The flat horizontal line shows `"dgeMatrix"` paying a fixed 8 bytes for all 250,000 cells regardless of zeros, while the rising diagonal shows `"dgCMatrix"` growing linearly with non-zero count. The two lines intersect right at two-thirds density (`0.667`), where index overhead cancels out the omitted zeros.
+
+### Exercise 12
+
+Improve the plot: format the x-axis as percentages using **[scales](https://scales.r-lib.org/)**, add a dashed vertical reference line at `2 / 3` (`66.7%`) marking the exact byte crossover, label the two series `"Sparse (dgCMatrix)"` and `"Dense (dgeMatrix)"`, give clear human-readable axis labels, apply `theme_minimal()`, and add a title, a takeaway subtitle explaining the two-thirds crossover, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-12
+#| echo: false
+learnr2::question(
+  "Improve the plot: format the x-axis as percentages using scales, add a dashed vertical reference line at 2 / 3 (66.7%) marking the exact byte crossover, label the two series \"Sparse (dgCMatrix)\" and \"Dense (dgeMatrix)\", give clear human-readable axis labels, apply theme_minimal(), and add a title, a takeaway subtitle explaining the two-thirds crossover, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: inheritance-dispatch-and-sparse-matrices-12-answer
+#| echo: true
+#| fig-alt: "Line chart of memory footprint in megabytes against non-zero entry percentage from 1% to 100% for 500 by 500 Sparse (dgCMatrix) and Dense (dgeMatrix) S4 matrices, with a dashed vertical line at 66.7%. Sparse storage starts at 0.03 MB, crosses the flat 2.00 MB dense line at 66.7% non-zero entries, and reaches 3.00 MB at 100%."
+set.seed(1)
+
+densities <- c(0.01, 0.05, seq(0.10, 1.00, by = 0.10))
+
+map_dfr(densities, function(d) {
+  n <- 500
+  m <- matrix(0, nrow = n, ncol = n)
+  k <- round(n * n * d)
+  m[sample.int(n * n, k)] <- rnorm(k)
+  tibble(
+    density = d,
+    `Sparse (dgCMatrix)` = as.numeric(lobstr::obj_size(Matrix(m, sparse = TRUE))) / 1e6,
+    `Dense (dgeMatrix)` = as.numeric(lobstr::obj_size(Matrix(m, sparse = FALSE))) / 1e6
+  )
+}) |>
+  pivot_longer(-density, names_to = "representation", values_to = "mb") |>
+  ggplot(aes(x = density, y = mb, color = representation)) +
+  geom_vline(xintercept = 2 / 3, linetype = "dashed", color = "grey45") +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_x_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(labels = scales::label_number(suffix = " MB")) +
+  theme_minimal() +
+  labs(
+    title = "Memory Footprint of Sparse vs. Dense S4 Matrices by Density",
+    subtitle = "Each dgCMatrix non-zero stores an 8-byte value plus a 4-byte @i row index,\nso sparse matrices exceed dense dgeMatrix storage above 66.7% non-zero entries",
+    x = "Non-zero entries",
+    y = "Object size",
+    color = "S4 class",
+    caption = "Source: Empirical measurements on 500 x 500 matrices with Matrix and lobstr"
+  )
+```
+
+###
+
+Because **Matrix** gives `"dgCMatrix"` and `"dgeMatrix"` a shared S4 `"Matrix"` superclass, functions like `Matrix(m)` can inspect the proportion of non-zeros and return whichever S4 subclass saves memory without changing the caller's interface. Real route networks like `plane_routes` (10.5% non-zero) sit far to the left of the 66.7% line, where sparse slots shrink memory more than fourfold.
+
+## Summary
+
+This tutorial covered [Chapter 15: S4](https://adv-r.hadley.nz/s4.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to define formal S4 classes with typed slots, prototypes, validators, and accessor generics, and how S4 uses inheritance and multiple dispatch to power sparse and dense matrices.
+
+For community best practices on designing S4 classes and generics at scale, read Hervé Pagès's [A Quick Overview of the S4 Class System](https://bioconductor.org/packages/release/bioc/vignettes/S4Vectors/inst/doc/S4QuickOverview.pdf) in **[S4Vectors](https://bioconductor.org/packages/S4Vectors/)** and browse the [Bioconductor course materials](https://bioconductor.org/help/course-materials/).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two polished plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two polished plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/s4/blob/main/analysis.qmd
+```
+
+###
+
+In practice, keep S4 method dispatch as simple as possible by avoiding multiple inheritance when single inheritance will do, and reserving multiple dispatch for binary operations like `%*%` where both arguments genuinely govern the algorithm. If you have to draw a method graph to predict which method gets called, treat that as a sign to simplify your class hierarchy.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/s4/
+```
+
+###
+
+When working with an S4 class defined in a package, you can look up its class documentation with `class?ClassName`, such as `class?dgCMatrix`. Putting `?` directly in front of a generic call, such as `?age(john)`, uses the classes of the arguments to open the help page for that specific method.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "s4")
+```

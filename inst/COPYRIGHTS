@@ -1,0 +1,29 @@
+wickham.advanced itself is released under the MIT license; see the LICENSE file.
+Copyright (c) 2026 wickham.advanced authors.
+
+The tutorials include material from a third-party work, which remains under
+its own license.
+
+----------------------------------------------------------------------------
+Advanced R, 2nd edition
+  Hadley Wickham
+  https://adv-r.hadley.nz/
+  https://github.com/hadley/adv-r
+  License: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0)
+  (code also MIT)
+  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+  Covered material:
+
+  Sentences copied into the tutorials' .qmd files
+    Sentences from the book's R Markdown source files, used as the
+    tutorials' own prose without quotation marks, sometimes lightly adapted
+    (case, punctuation, a pronoun, "tutorial" for "chapter").
+
+  Each tutorial links the chapter it draws on in its first sentence, and the
+  last paragraph of its Summary credits that chapter for the sentences it
+  uses, under CC BY-NC-SA 4.0.
+
+  This material, and any adaptation of it, is distributed under
+  CC BY-NC-SA 4.0, not under the MIT license that covers the rest of the
+  package, and may never be used commercially.

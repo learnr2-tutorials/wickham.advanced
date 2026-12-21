@@ -1,0 +1,1195 @@
+---
+title: "Functions"
+subtitle: "Function components, composition, and lexical scoping across penguin body measurements, and lazy evaluation, dot-dot-dot, exit handlers, and function forms across New York City flight delays."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 6
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(palmerpenguins)
+library(nycflights13)
+library(lobstr)
+library(scales)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 6: Functions](https://adv-r.hadley.nz/functions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how R functions work from the inside out, including their three components, function composition, lexical scoping, lazy evaluation, dot-dot-dot (`...`), exit handlers, and prefix, infix, replacement, and special forms.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `functions`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Functions"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named functions. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Functions\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+If you have already created R functions to reduce duplication in your code, this chapter turns that working knowledge into a rigorous understanding of how functions behave as objects. What you learn here prepares you for functional programming, object-oriented programming, and metaprogramming later in the book.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[palmerpenguins](https://allisonhorst.github.io/palmerpenguins/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, palmerpenguins, nycflights13, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(palmerpenguins)
+library(nycflights13)
+library(lobstr)
+```
+
+###
+
+To understand functions in R, you need to internalise two ideas: functions are objects just as vectors are objects, and regular R functions break down into three components (arguments, body, and environment). Only a small selection of primitive base functions written in C depart from that three-part structure.
+
+## Components, composition, and scoping
+
+Every R closure carries its formal arguments, its body, and its enclosing environment, and looks up names through lexical scoping when called. This topic builds unit-free summary functions on `palmerpenguins::penguins`, catches a silent dynamic-lookup bug, and discovers why pooling species doubles apparent variability while body mass still varies three times as much as flipper length within each species.
+
+### Exercise 1
+
+Start a new chunk that computes `sd(x, na.rm = TRUE)` on `body_mass_g` and `flipper_length_mm` in `palmerpenguins::penguins`, defines a coefficient of variation function `cv <- function(x, na.rm = TRUE) { sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm) }` with a comment inside the braces, and prints `formals(cv)`, `body(cv)`, and `environment(cv)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that computes sd(x, na.rm = TRUE) on body_mass_g and flipper_length_mm in palmerpenguins::penguins, defines a coefficient of variation function cv <- function(x, na.rm = TRUE) { sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm) } with a comment inside the braces, and prints formals(cv), body(cv), and environment(cv). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-1-answer
+#| echo: true
+palmerpenguins::penguins |>
+  summarize(
+    sd_mass_g = round(sd(body_mass_g, na.rm = TRUE), 2),
+    sd_flipper_mm = round(sd(flipper_length_mm, na.rm = TRUE), 2)
+  )
+
+cv <- function(x, na.rm = TRUE) {
+  # Relative spread divided by the mean
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+formals(cv)
+body(cv)
+environment(cv)
+```
+
+###
+
+While `formals()` and `body()` are specified explicitly when you create `cv()`, `environment()` is captured implicitly from `<environment: R_GlobalEnv>` and `body(cv)` strips source comments that live instead in `attr(cv, "srcref")`. Raw standard deviations of `801.95` g and `14.06` mm cannot be compared across units, whereas dividing by the mean makes `cv()` dimensionless.
+
+### Exercise 2
+
+Replace the code in that chunk to inspect primitive functions in base R. Print `typeof(sum)`, `typeof(`[`)`, and `list(formals = formals(sum), body = body(sum), env = environment(sum))`, then gather all functions in `package:base` with `objs <- mget(ls("package:base", all.names = TRUE), inherits = TRUE)` and `base_funs <- Filter(is.function, objs)` to report `total`, `primitives` (`is.primitive`), `closures`, and the base function with the most `formals()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect primitive functions in base R. Print typeof(sum), typeof(`[`), and list(formals = formals(sum), body = body(sum), env = environment(sum)), then gather all functions in package:base with objs <- mget(ls(\"package:base\", all.names = TRUE), inherits = TRUE) and base_funs <- Filter(is.function, objs) to report total, primitives (is.primitive), closures, and the base function with the most formals(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-2-answer
+#| echo: true
+typeof(sum)
+typeof(`[`)
+list(formals = formals(sum), body = body(sum), env = environment(sum))
+
+objs <- mget(ls("package:base", all.names = TRUE), inherits = TRUE)
+base_funs <- Filter(is.function, objs)
+n_args <- map_int(base_funs, \(f) length(formals(f)))
+
+tibble(
+  total = length(base_funs),
+  primitives = sum(map_lgl(base_funs, is.primitive)),
+  closures = sum(!map_lgl(base_funs, is.primitive)),
+  most_args_fn = names(which.max(n_args)),
+  max_args = max(n_args)
+)
+```
+
+###
+
+Primitive functions like `sum()` (`"builtin"`) and `[` (`"special"`) call C code directly and exist only in base R, so their `formals()`, `body()`, and `environment()` are all `NULL`. Out of 1,361 functions in `package:base`, 210 are primitives and 1,151 are closures, with `scan()` taking the most formal arguments at 22.
+
+### Exercise 3
+
+Replace the code in that chunk to treat functions as first-class objects. Define `cv <- function(x, na.rm = TRUE) sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)`, store `summary_funs <- list(mean = mean, sd = sd, cv = cv)`, apply every function in the list to `palmerpenguins::penguins$body_mass_g` with `map_dbl()` from **[purrr](https://purrr.tidyverse.org/)** using an anonymous function `\(f) f(palmerpenguins::penguins$body_mass_g, na.rm = TRUE)`, and call `cv()` on pre-assembled arguments `list(palmerpenguins::penguins$body_mass_g, na.rm = TRUE)` via `do.call()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to treat functions as first-class objects. Define cv <- function(x, na.rm = TRUE) sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm), store summary_funs <- list(mean = mean, sd = sd, cv = cv), apply every function in the list to palmerpenguins::penguins$body_mass_g with map_dbl() from purrr using an anonymous function \\(f) f(palmerpenguins::penguins$body_mass_g, na.rm = TRUE), and call cv() on pre-assembled arguments list(palmerpenguins::penguins$body_mass_g, na.rm = TRUE) via do.call(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-3-answer
+#| echo: true
+cv <- function(x, na.rm = TRUE) {
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+summary_funs <- list(mean = mean, sd = sd, cv = cv)
+mass <- palmerpenguins::penguins$body_mass_g
+
+round(map_dbl(summary_funs, \(f) f(mass, na.rm = TRUE)), 3)
+round(do.call(cv, list(mass, na.rm = TRUE)), 3)
+```
+
+###
+
+R functions are objects in their own right, so you can create anonymous functions without binding a name, store functions in a list like `summary_funs`, or pass an existing list of arguments to `do.call()`. Across the 342 measured penguins, `body_mass_g` has a mean of `4,201.754` g, a standard deviation of `801.955` g, and a coefficient of variation of `0.191` (`19.1%`).
+
+### Exercise 4
+
+Replace the code in that chunk to compare the three forms of function composition on `mass <- na.omit(palmerpenguins::penguins$body_mass_g)`. Define `square <- function(x) x^2` and `deviation <- function(x) x - mean(x)`, then compute the population standard deviation by nesting (`sqrt(mean(square(deviation(mass))))`), by intermediate variables (`out`), and by piping with `|>`, alongside `sd(mass)` in a one-row tibble rounded to 2 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare the three forms of function composition on mass <- na.omit(palmerpenguins::penguins$body_mass_g). Define square <- function(x) x^2 and deviation <- function(x) x - mean(x), then compute the population standard deviation by nesting (sqrt(mean(square(deviation(mass))))), by intermediate variables (out), and by piping with |>, alongside sd(mass) in a one-row tibble rounded to 2 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-4-answer
+#| echo: true
+square <- function(x) x^2
+deviation <- function(x) x - mean(x)
+mass <- na.omit(palmerpenguins::penguins$body_mass_g)
+
+nested_sd <- sqrt(mean(square(deviation(mass))))
+
+out <- deviation(mass)
+out <- square(out)
+out <- mean(out)
+intermediate_sd <- sqrt(out)
+
+piped_sd <- mass |>
+  deviation() |>
+  square() |>
+  mean() |>
+  sqrt()
+
+tibble(
+  n = length(mass),
+  nested = round(nested_sd, 2),
+  intermediate = round(intermediate_sd, 2),
+  piped = round(piped_sd, 2),
+  sample_sd = round(sd(mass), 2)
+)
+```
+
+###
+
+Nesting is concise for short calls yet reads inside out, intermediate variables force names onto throwaway steps, and piping with `|>` reads left to right along the verbs applied to `mass`. All three compositions yield a population standard deviation of `800.78` g across `n = 342` penguins, `1.17` g below `sd(mass)` at `801.95` g because `sd()` divides by `n - 1`.
+
+### Exercise 5
+
+Replace the code in that chunk to test two rules of lexical scoping: name masking across nested functions (`x <- 1` outside, `y <- 2` in an outer function, and `z <- 3` in an inner function returning `c(x, y, z)`) and functions versus variables (`local({ c <- 10; c(c = c) })`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test two rules of lexical scoping: name masking across nested functions (x <- 1 outside, y <- 2 in an outer function, and z <- 3 in an inner function returning c(x, y, z)) and functions versus variables (local({ c <- 10; c(c = c) })). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-5-answer
+#| echo: true
+x <- 1
+outer_fn <- function() {
+  y <- 2
+  inner_fn <- function() {
+    z <- 3
+    c(x, y, z)
+  }
+  inner_fn()
+}
+
+outer_fn()
+
+local({
+  c <- 10
+  c(c = c)
+})
+```
+
+###
+
+R uses lexical scoping, looking up names inside the current function first and then walking up the chain of environments where the function was defined to return `c(1, 2, 3)`. When a name appears in a function call, R ignores non-function objects during lookup, so `c(c = c)` calls `base::c()` to build a vector of `10` named `"c"`.
+
+### Exercise 6
+
+Replace the code in that chunk to test the other two lexical scoping rules, a fresh start and dynamic lookup. First run `fresh_counter <- function() { if (!exists("a")) a <- 1 else a <- a + 1; a }` twice with `c(fresh_counter(), fresh_counter())`. Then set `m <- mean(palmerpenguins::penguins$body_mass_g, na.rm = TRUE)`, define `cv_buggy <- function(x) sd(x, na.rm = TRUE) / m` alongside clean `cv <- function(x, na.rm = TRUE) sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)`, compare both on `body_mass_g` and `flipper_length_mm`, list unbound variables in `cv_buggy` with `setdiff(all.vars(body(cv_buggy)), names(formals(cv_buggy)))`, and catch the error when `environment(f_isolated) <- emptyenv()` is set on `f_isolated <- function(x) x + 1`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test the other two lexical scoping rules, a fresh start and dynamic lookup. First run fresh_counter <- function() { if (!exists(\"a\")) a <- 1 else a <- a + 1; a } twice with c(fresh_counter(), fresh_counter()). Then set m <- mean(palmerpenguins::penguins$body_mass_g, na.rm = TRUE), define cv_buggy <- function(x) sd(x, na.rm = TRUE) / m alongside clean cv <- function(x, na.rm = TRUE) sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm), compare both on body_mass_g and flipper_length_mm, list unbound variables in cv_buggy with setdiff(all.vars(body(cv_buggy)), names(formals(cv_buggy))), and catch the error when environment(f_isolated) <- emptyenv() is set on f_isolated <- function(x) x + 1. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-6-answer
+#| echo: true
+fresh_counter <- function() {
+  if (!exists("a")) {
+    a <- 1
+  } else {
+    a <- a + 1
+  }
+  a
+}
+c(fresh_counter(), fresh_counter())
+
+m <- mean(palmerpenguins::penguins$body_mass_g, na.rm = TRUE)
+cv_buggy <- function(x) sd(x, na.rm = TRUE) / m
+cv <- function(x, na.rm = TRUE) sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+
+tibble(
+  trait = c("body_mass_g", "flipper_length_mm"),
+  buggy = round(c(
+    cv_buggy(palmerpenguins::penguins$body_mass_g),
+    cv_buggy(palmerpenguins::penguins$flipper_length_mm)
+  ), 4),
+  correct = round(c(
+    cv(palmerpenguins::penguins$body_mass_g),
+    cv(palmerpenguins::penguins$flipper_length_mm)
+  ), 4)
+)
+
+setdiff(all.vars(body(cv_buggy)), names(formals(cv_buggy)))
+
+f_isolated <- function(x) x + 1
+environment(f_isolated) <- emptyenv()
+tryCatch(f_isolated(1), error = conditionMessage)
+```
+
+###
+
+Every call creates a new execution environment so `fresh_counter()` returns `1` both times, while dynamic lookup resolves unbound `"m"` at run time so `cv_buggy()` matches `0.1909` on `body_mass_g` by coincidence and silently returns `0.0033` instead of `0.0700` on `flipper_length_mm`. Setting a function's environment to `emptyenv()` fails with `could not find function "+"` because R relies on lexical scoping to find everything, including operators like `+`.
+
+### Exercise 7
+
+Replace the code in that chunk to apply self-contained `cv()` across all four body measurements (`body_mass_g`, `bill_length_mm`, `bill_depth_mm`, and `flipper_length_mm`) of `palmerpenguins::penguins` using **[dplyr](https://dplyr.tidyverse.org/)** and **[tidyr](https://tidyr.tidyverse.org/)**. Bind a summary row for `"All penguins"` with species-level summaries (`.by = species`), pivot the four traits longer, convert `cv` to rounded percentages (`round(cv * 100, 1)`), and pivot wider by group. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to apply self-contained cv() across all four body measurements (body_mass_g, bill_length_mm, bill_depth_mm, and flipper_length_mm) of palmerpenguins::penguins using dplyr and tidyr. Bind a summary row for \"All penguins\" with species-level summaries (.by = species), pivot the four traits longer, convert cv to rounded percentages (round(cv * 100, 1)), and pivot wider by group. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-7-answer
+#| echo: true
+cv <- function(x, na.rm = TRUE) {
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+traits <- c("body_mass_g", "bill_length_mm", "bill_depth_mm", "flipper_length_mm")
+
+bind_rows(
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv)) |>
+    mutate(group = "All penguins"),
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv), .by = species) |>
+    mutate(group = as.character(species)) |>
+    select(-species)
+) |>
+  pivot_longer(all_of(traits), names_to = "trait", values_to = "cv") |>
+  mutate(pct = round(cv * 100, 1)) |>
+  select(trait, group, pct) |>
+  pivot_wider(names_from = group, values_from = pct)
+```
+
+###
+
+Because `cv()` computes `mean()` and `sd()` solely from its own `x` argument, `across()` evaluates it cleanly on the pooled data and inside each species. Pooling all three species roughly doubles apparent variability on every trait, lifting `flipper_length_mm` from `3.0%–3.6%` within species to `7.0%` overall and `body_mass_g` from `9.9%–12.4%` to `19.1%`.
+
+### Exercise 8
+
+Replace the code in that chunk to test why `body_mass_g` still has roughly triple the within-species `cv()` of `flipper_length_mm`. Write a function factory `power_fn <- function(exp) { function(x) x^exp }` that uses lexical scoping to enclose `exp`, create `cube <- power_fn(3)`, print `environment(cube)$exp`, and compare `cv(flipper_length_mm)`, `cv(cube(flipper_length_mm))`, and `cv(body_mass_g)` by `species` rounded to 3 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test why body_mass_g still has roughly triple the within-species cv() of flipper_length_mm. Write a function factory power_fn <- function(exp) { function(x) x^exp } that uses lexical scoping to enclose exp, create cube <- power_fn(3), print environment(cube)$exp, and compare cv(flipper_length_mm), cv(cube(flipper_length_mm)), and cv(body_mass_g) by species rounded to 3 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-8-answer
+#| echo: true
+cv <- function(x, na.rm = TRUE) {
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+power_fn <- function(exp) {
+  function(x) x^exp
+}
+cube <- power_fn(3)
+environment(cube)$exp
+
+palmerpenguins::penguins |>
+  summarize(
+    flipper_cv = round(cv(flipper_length_mm), 3),
+    cubed_flipper_cv = round(cv(cube(flipper_length_mm)), 3),
+    mass_cv = round(cv(body_mass_g), 3),
+    .by = species
+  )
+```
+
+###
+
+In R, functions are called closures because they capture and enclose the environment where they were created, which is how `cube()` remembers `exp = 3` inside `environment(cube)`. Cubing a linear length triples its small relative spread (`0.030–0.036` becomes `0.090–0.109`), nearly matching `body_mass_g` (`0.099–0.124`) because mass scales with three-dimensional volume.
+
+### Exercise 9
+
+Replace the code in that chunk to build a rough dot plot of `cv` across the four measurements with **[ggplot2](https://ggplot2.tidyverse.org/)** and **[forcats](https://forcats.tidyverse.org/)**. Compute `cv` for `"All penguins"` and each `species` across the four traits, pivot longer, and plot `cv` on the x-axis against `fct_reorder(trait, cv, .fun = max)` on the y-axis with `geom_point()`, colored by `group`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: components-composition-and-scoping-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build a rough dot plot of cv across the four measurements with ggplot2 and forcats. Compute cv for \"All penguins\" and each species across the four traits, pivot longer, and plot cv on the x-axis against fct_reorder(trait, cv, .fun = max) on the y-axis with geom_point(), colored by group. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-9-answer
+#| echo: true
+#| fig-alt: "Dot plot of coefficient of variation for four penguin body measurements across Adelie, Chinstrap, Gentoo, and All penguins pooled. On every row, the three species cluster tightly on the left while All penguins sits roughly twice as far to the right, and body_mass_g sits roughly three times higher than flipper_length_mm."
+cv <- function(x, na.rm = TRUE) {
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+traits <- c("body_mass_g", "bill_length_mm", "bill_depth_mm", "flipper_length_mm")
+
+bind_rows(
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv)) |>
+    mutate(group = "All penguins"),
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv), .by = species) |>
+    mutate(group = as.character(species)) |>
+    select(-species)
+) |>
+  pivot_longer(all_of(traits), names_to = "trait", values_to = "cv") |>
+  ggplot(aes(x = cv, y = fct_reorder(trait, cv, .fun = max), color = group)) +
+  geom_point()
+```
+
+###
+
+On every row, the three species cluster tightly together while the pooled `"All penguins"` point sits roughly twice as far to the right because between-species size differences inflate pooled spread. Because the x-axis starts near `0.03` instead of `0` and displays raw decimals and snake_case column names, those multiplicative ratios are harder to read off the axis.
+
+### Exercise 10
+
+Improve the plot. Recode the four traits to human-readable labels (`"Body mass"`, `"Bill length"`, `"Bill depth"`, and `"Flipper length"`), start the x-axis at `0` with percentage labels via `scales::label_percent(accuracy = 1)` from **[scales](https://scales.r-lib.org/)**, order `group` so `"All penguins"` appears first in the legend, increase point size, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption noting `n = 342`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: components-composition-and-scoping-10
+#| echo: false
+learnr2::question(
+  "Improve the plot. Recode the four traits to human-readable labels (\"Body mass\", \"Bill length\", \"Bill depth\", and \"Flipper length\"), start the x-axis at 0 with percentage labels via scales::label_percent(accuracy = 1) from scales, order group so \"All penguins\" appears first in the legend, increase point size, and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption noting n = 342. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: components-composition-and-scoping-10-answer
+#| echo: true
+#| fig-alt: "Dot plot starting at 0% showing the coefficient of variation across four Palmer penguin measurements for All penguins pooled versus Adelie, Chinstrap, and Gentoo separately (n = 342). Within each species, flipper length varies by 3.0% to 3.6%, bill depth and bill length vary by 6.2% to 6.9%, and body mass varies by 9.9% to 12.4%, while pooling all species roughly doubles every trait to 7.0%, 11.5%, 12.4%, and 19.1%."
+cv <- function(x, na.rm = TRUE) {
+  sd(x, na.rm = na.rm) / mean(x, na.rm = na.rm)
+}
+
+traits <- c("body_mass_g", "bill_length_mm", "bill_depth_mm", "flipper_length_mm")
+
+bind_rows(
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv)) |>
+    mutate(group = "All penguins"),
+  palmerpenguins::penguins |>
+    summarize(across(all_of(traits), cv), .by = species) |>
+    mutate(group = as.character(species)) |>
+    select(-species)
+) |>
+  pivot_longer(all_of(traits), names_to = "trait", values_to = "cv") |>
+  mutate(
+    trait = recode_values(
+      trait,
+      "body_mass_g" ~ "Body mass",
+      "bill_length_mm" ~ "Bill length",
+      "bill_depth_mm" ~ "Bill depth",
+      "flipper_length_mm" ~ "Flipper length"
+    ),
+    trait = fct_reorder(trait, cv, .fun = max),
+    group = factor(group, levels = c("All penguins", "Adelie", "Chinstrap", "Gentoo"))
+  ) |>
+  ggplot(aes(x = cv, y = trait, color = group)) +
+  geom_point(size = 3) +
+  scale_x_continuous(
+    limits = c(0, 0.21),
+    labels = scales::label_percent(accuracy = 1)
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Relative Variability of Body Measurements in Palmer Penguins",
+    subtitle = "Pooling species nearly doubles every trait's CV, while within each species\nbody mass (10% to 12%) varies three times as much as flipper length (3% to 4%)",
+    x = "Coefficient of variation (SD / mean)",
+    y = NULL,
+    color = "Sample",
+    caption = "Source: palmerpenguins package, Palmer Station LTER, 2007–2009 (n = 342 penguins)"
+  )
+```
+
+###
+
+Anchoring the x-axis at `0%` makes both biological patterns clear: mixing three distinct body plans nearly doubles apparent relative spread on every measurement, while within any single species three-dimensional body mass (`9.9%–12.4%`) varies three times as much as one-dimensional flipper length (`3.0%–3.6%`).
+
+### Exercise 11
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Compare relative variability across penguin traits
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: components-composition-and-scoping-11
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Compare relative variability across penguin traits In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c41e2b (HEAD -> main, origin/main) Compare relative variability across penguin traits
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Committing a self-contained chunk where `cv()` depends only on its formal arguments guarantees that anyone cloning your repository gets the exact same plot regardless of what sits in an interactive workspace.
+
+## Lazy evaluation and function forms
+
+R delays argument evaluation with promises, forwards variable arguments through `...`, cleans up temporary state with `on.exit()`, and disguises infix, replacement, and special calls that all rewrite to prefix form. This topic puts each mechanism to work on `flights` from **nycflights13** and shows why a 3% tail of severe delays makes morning and midday flights look late when most flights actually arrive early.
+
+### Exercise 1
+
+Start a new chunk to test how promises power lazy evaluation. Call `ignore_second <- function(a, b) a * 10` with `ignore_second(10, stop("This is an error!"))`, check the evaluation environment of a promise with `y <- 10` outside and `add_one <- function(x) { y <- 100; x + 1 }` called as `add_one(y)`, and verify promise caching with `double_msg <- function(x) { message("Calculating..."); x * 2 }` inside `pair_up <- function(x) c(x, x)` called as `pair_up(double_msg(20))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk to test how promises power lazy evaluation. Call ignore_second <- function(a, b) a * 10 with ignore_second(10, stop(\"This is an error!\")), check the evaluation environment of a promise with y <- 10 outside and add_one <- function(x) { y <- 100; x + 1 } called as add_one(y), and verify promise caching with double_msg <- function(x) { message(\"Calculating...\"); x * 2 } inside pair_up <- function(x) c(x, x) called as pair_up(double_msg(20)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-1-answer
+#| echo: true
+ignore_second <- function(a, b) a * 10
+ignore_second(10, stop("This is an error!"))
+
+y <- 10
+add_one <- function(x) {
+  y <- 100
+  x + 1
+}
+add_one(y)
+
+double_msg <- function(x) {
+  message("Calculating...")
+  x * 2
+}
+pair_up <- function(x) c(x, x)
+pair_up(double_msg(20))
+```
+
+###
+
+Lazy evaluation is powered by a promise containing an expression, the caller's environment, and a value computed and cached the first time the argument is accessed. Unused `b` never triggers `stop()`, `add_one(y)` evaluates `y` in the caller's environment to return `11` instead of `101`, and `pair_up(double_msg(20))` prints `"Calculating..."` once while returning `c(40, 40)`.
+
+### Exercise 2
+
+Replace the code in that chunk to compare default arguments, `missing()`, and the `%||%` infix pattern. First define `show_env <- function(x = ls()) { inside_var <- 1; x }` and call `show_env()`. Next check `has_arg <- function(x = 10) list(is_missing = missing(x), value = x)` on `has_arg()` and `has_arg(10)`. Finally define `%||%` as `function(lhs, rhs) if (!is.null(lhs)) lhs else rhs` and test `NULL %||% 0` alongside `0.10 %||% 0`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare default arguments, missing(), and the %||% infix pattern. First define show_env <- function(x = ls()) { inside_var <- 1; x } and call show_env(). Next check has_arg <- function(x = 10) list(is_missing = missing(x), value = x) on has_arg() and has_arg(10). Finally define %||% as function(lhs, rhs) if (!is.null(lhs)) lhs else rhs and test NULL %||% 0 alongside 0.10 %||% 0. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-2-answer
+#| echo: true
+show_env <- function(x = ls()) {
+  inside_var <- 1
+  x
+}
+show_env()
+
+has_arg <- function(x = 10) list(is_missing = missing(x), value = x)
+str(list(default = has_arg(), supplied = has_arg(10)))
+
+`%||%` <- function(lhs, rhs) {
+  if (!is.null(lhs)) lhs else rhs
+}
+c(NULL %||% 0, 0.10 %||% 0)
+```
+
+###
+
+Default arguments are evaluated inside the function's environment, so `show_env()` sees `c("inside_var", "x")` rather than the global workspace. Using an explicit `NULL` default paired with `%||%` is clearer than `missing()`, and lazy evaluation guarantees the right side of `%||%` runs only when the left side is `NULL`.
+
+### Exercise 3
+
+Replace the code in that chunk to test `...` (dot-dot-dot) and its silent typo trap on `flights$arr_delay`. Inspect `capture_dots <- function(...) list(...)` with `str(capture_dots(trim = 0.10, na.rm = TRUE))`, then write `delay_mean <- function(x, trim = NULL, ...) { trim <- trim %||% 0; mean(x, trim = trim, ...) }` (with `%||%` defined above it) and compare `delay_mean(flights$arr_delay, na_rm = TRUE)` against `delay_mean(flights$arr_delay, na.rm = TRUE)`, `trim = 0.10`, and `trim = 0.50` in a tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test ... (dot-dot-dot) and its silent typo trap on flights$arr_delay. Inspect capture_dots <- function(...) list(...) with str(capture_dots(trim = 0.10, na.rm = TRUE)), then write delay_mean <- function(x, trim = NULL, ...) { trim <- trim %||% 0; mean(x, trim = trim, ...) } (with %||% defined above it) and compare delay_mean(flights$arr_delay, na_rm = TRUE) against delay_mean(flights$arr_delay, na.rm = TRUE), trim = 0.10, and trim = 0.50 in a tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-3-answer
+#| echo: true
+capture_dots <- function(...) list(...)
+str(capture_dots(trim = 0.10, na.rm = TRUE))
+
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  mean(x, trim = trim, ...)
+}
+
+tibble(
+  typo_na_rm = delay_mean(flights$arr_delay, na_rm = TRUE),
+  mean_0 = round(delay_mean(flights$arr_delay, na.rm = TRUE), 2),
+  trimmed_10 = round(delay_mean(flights$arr_delay, trim = 0.10, na.rm = TRUE), 2),
+  median_50 = delay_mean(flights$arr_delay, trim = 0.50, na.rm = TRUE)
+)
+```
+
+###
+
+`list(...)` evaluates extra arguments into a list so wrappers and S3 generics like `mean()` can pass options onward, at the cost that misspelled `na_rm = TRUE` is silently swallowed by `mean.default()`'s `...` and returns `NA`. With `na.rm = TRUE` spelled properly across the 327,346 arrived flights, the untrimmed mean is `6.90` minutes late, yet the 10% trimmed mean is `-1.03` minutes early and the 50% trimmed mean (the median) is `-5` minutes early.
+
+### Exercise 4
+
+Replace the code in that chunk to test how functions exit: implicit versus explicit returns, `invisible()` with `withVisible()`, and throwing errors with `stop()`. Inspect `str(withVisible(a <- 2))` alongside `str(withVisible(invisible(2)))`, then add input validation to `delay_mean()` that calls `stop("`trim` must be between 0 and 0.5.", call. = FALSE)` when `trim < 0 || trim > 0.5` and catch `delay_mean(flights$arr_delay, trim = 0.8, na.rm = TRUE)` with `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test how functions exit: implicit versus explicit returns, invisible() with withVisible(), and throwing errors with stop(). Inspect str(withVisible(a <- 2)) alongside str(withVisible(invisible(2))), then add input validation to delay_mean() that calls stop(\"`trim` must be between 0 and 0.5.\", call. = FALSE) when trim < 0 || trim > 0.5 and catch delay_mean(flights$arr_delay, trim = 0.8, na.rm = TRUE) with tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-4-answer
+#| echo: true
+str(withVisible(a <- 2))
+str(withVisible(invisible(2)))
+
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  if (trim < 0 || trim > 0.5) {
+    stop("`trim` must be between 0 and 0.5.", call. = FALSE)
+  }
+  mean(x, trim = trim, ...)
+}
+
+tryCatch(
+  delay_mean(flights$arr_delay, trim = 0.8, na.rm = TRUE),
+  error = conditionMessage
+)
+```
+
+###
+
+Functions called primarily for a side effect, most notably `<-`, return invisibly (`visible = FALSE`) so assignments like `a <- b <- 2` can chain without printing. When a function cannot complete its task validly, throwing an immediate error with `stop()` forces the caller to confront an invalid `trim = 0.8` rather than proceeding silently.
+
+### Exercise 5
+
+Replace the code in that chunk to pair an `on.exit()` cleanup handler with prefix argument-matching rules. Write `with_options <- function(opts, code) { old <- options(opts); on.exit(options(old), add = TRUE); force(code) }`, use it to run `delay_mean(flights$arr_delay, tr = 0.10, na.rm = TRUE)` under `list(warnPartialMatchArgs = TRUE)` inside `tryCatch(..., warning = conditionMessage)`, and check `isTRUE(getOption("warnPartialMatchArgs"))` afterward. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to pair an on.exit() cleanup handler with prefix argument-matching rules. Write with_options <- function(opts, code) { old <- options(opts); on.exit(options(old), add = TRUE); force(code) }, use it to run delay_mean(flights$arr_delay, tr = 0.10, na.rm = TRUE) under list(warnPartialMatchArgs = TRUE) inside tryCatch(..., warning = conditionMessage), and check isTRUE(getOption(\"warnPartialMatchArgs\")) afterward. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-5-answer
+#| echo: true
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  mean(x, trim = trim, ...)
+}
+
+with_options <- function(opts, code) {
+  old <- options(opts)
+  on.exit(options(old), add = TRUE)
+  force(code)
+}
+
+tryCatch(
+  with_options(
+    list(warnPartialMatchArgs = TRUE),
+    delay_mean(flights$arr_delay, tr = 0.10, na.rm = TRUE)
+  ),
+  warning = conditionMessage
+)
+
+isTRUE(getOption("warnPartialMatchArgs"))
+```
+
+###
+
+Prefix calls match arguments by exact name, then unique prefix, and finally position, so `tr = 0.10` partially matches `trim` and signals `partial argument match of 'tr' to 'trim'`. Setting `add = TRUE` in `on.exit()` right beside `options(opts)` guarantees that `warnPartialMatchArgs` resets to `FALSE` even when `force(code)` exits early with a warning or error.
+
+### Exercise 6
+
+Replace the code in that chunk to rewrite infix, replacement, and special forms into prefix form. Evaluate `` `+`(1, `*`(2, 3)) ``, subset the first five carriers with `` `[`(flights$carrier, 1:5) ``, classify the overall mean arrival delay with `` `if`(mean(flights$arr_delay, na.rm = TRUE) > 0, "late", "early") ``, and pass `` `+` `` directly to `map_dbl(list(morning = -5, evening = 18), `+`, 15)` without a wrapper function. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to rewrite infix, replacement, and special forms into prefix form. Evaluate `+`(1, `*`(2, 3)), subset the first five carriers with `[`(flights$carrier, 1:5), classify the overall mean arrival delay with `if`(mean(flights$arr_delay, na.rm = TRUE) > 0, \"late\", \"early\"), and pass `+` directly to map_dbl(list(morning = -5, evening = 18), `+`, 15) without a wrapper function. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-6-answer
+#| echo: true
+`+`(1, `*`(2, 3))
+`[`(flights$carrier, 1:5)
+`if`(mean(flights$arr_delay, na.rm = TRUE) > 0, "late", "early")
+map_dbl(list(morning = -5, evening = 18), `+`, 15)
+```
+
+###
+
+John Chambers summed up R in two slogans: everything that exists is an object, and everything that happens is a function call. Because every infix, replacement, and special form rewrites to prefix form with backticks, you can pass `+` directly to functionals like `map_dbl()` to add `15` to each list element.
+
+### Exercise 7
+
+Replace the code in that chunk to write a custom infix operator `%between%` bounded by `%` that checks whether non-missing values fall inside a two-element range (`function(x, bounds) !is.na(x) & x >= bounds[1] & x <= bounds[2]`). Use it on `arr <- flights$arr_delay[!is.na(flights$arr_delay)]` to compute the percentage of arrived flights that landed strictly early (`arr < 0`), within 15 minutes of schedule (`arr %between% c(-15, 15)`), and more than two hours late (`arr > 120`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write a custom infix operator %between% bounded by % that checks whether non-missing values fall inside a two-element range (function(x, bounds) !is.na(x) & x >= bounds[1] & x <= bounds[2]). Use it on arr <- flights$arr_delay[!is.na(flights$arr_delay)] to compute the percentage of arrived flights that landed strictly early (arr < 0), within 15 minutes of schedule (arr %between% c(-15, 15)), and more than two hours late (arr > 120). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-7-answer
+#| echo: true
+`%between%` <- function(x, bounds) {
+  !is.na(x) & x >= bounds[1] & x <= bounds[2]
+}
+
+arr <- flights$arr_delay[!is.na(flights$arr_delay)]
+
+tibble(
+  pct_early = round(mean(arr < 0) * 100, 1),
+  pct_within_15m = round(mean(arr %between% c(-15, 15)) * 100, 1),
+  pct_over_120m = round(mean(arr > 120) * 100, 2)
+)
+```
+
+###
+
+User-defined infix functions take two arguments, start and end with `%`, and compose left to right. Across all 327,346 arrived flights, `57.7%` actually touched down ahead of schedule and `48.6%` landed within 15 minutes of schedule, while just `3.07%` arrived more than two hours late.
+
+### Exercise 8
+
+Replace the code in that chunk to write a replacement function `` `cap_above<-` <- function(x, value) { x[!is.na(x) & x > value] <- value; x } ``. Copy `delays <- flights$arr_delay`, save `addr_before <- obj_addr(delays)`, apply `cap_above(delays) <- 120`, and report `same_address = (addr_before == obj_addr(delays))`, `uncapped_mean`, and `capped_120_mean` rounded to 2 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write a replacement function `cap_above<-` <- function(x, value) { x[!is.na(x) & x > value] <- value; x }. Copy delays <- flights$arr_delay, save addr_before <- obj_addr(delays), apply cap_above(delays) <- 120, and report same_address = (addr_before == obj_addr(delays)), uncapped_mean, and capped_120_mean rounded to 2 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-8-answer
+#| echo: true
+`cap_above<-` <- function(x, value) {
+  x[!is.na(x) & x > value] <- value
+  x
+}
+
+delays <- flights$arr_delay
+addr_before <- obj_addr(delays)
+cap_above(delays) <- 120
+
+tibble(
+  same_address = addr_before == obj_addr(delays),
+  uncapped_mean = round(mean(flights$arr_delay, na.rm = TRUE), 2),
+  capped_120_mean = round(mean(delays, na.rm = TRUE), 2)
+)
+```
+
+###
+
+Replacement functions have names ending in `<-`, take `x` and `value`, and only pretend to modify in place: `same_address` is `FALSE` because R rewrites `cap_above(delays) <- 120` into ``delays <- `cap_above<-`(delays, 120)`` and allocates a modified copy. Capping just the `3.07%` of flights delayed past two hours cuts the overall mean arrival delay by two full minutes, from `6.90` to `4.90` minutes.
+
+### Exercise 9
+
+Replace the code in that chunk to summarize `flights` across scheduled departure hours (`hour = sched_dep_time %/% 100`, keeping `hour >= 5` and `!is.na(arr_delay)`) with `delay_mean()` at `trim = 0`, `trim = 0.10`, and `trim = 0.50` (passing `na.rm = TRUE` through `...`), rounded to 1 decimal place and printed across all 19 hours with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize flights across scheduled departure hours (hour = sched_dep_time %/% 100, keeping hour >= 5 and !is.na(arr_delay)) with delay_mean() at trim = 0, trim = 0.10, and trim = 0.50 (passing na.rm = TRUE through ...), rounded to 1 decimal place and printed across all 19 hours with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-9-answer
+#| echo: true
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  mean(x, trim = trim, ...)
+}
+
+flights |>
+  mutate(hour = sched_dep_time %/% 100) |>
+  filter(hour >= 5, !is.na(arr_delay)) |>
+  summarize(
+    mean_0 = round(delay_mean(arr_delay, na.rm = TRUE), 1),
+    trimmed_10 = round(delay_mean(arr_delay, trim = 0.10, na.rm = TRUE), 1),
+    median_50 = round(delay_mean(arr_delay, trim = 0.50, na.rm = TRUE), 1),
+    .by = hour
+  ) |>
+  arrange(hour) |>
+  print(n = 19)
+```
+
+###
+
+Calling `delay_mean()` with `trim` defaulted via `%||%` to `0` alongside `0.10` and `0.50` compares three summaries through one interface. Between `10` (`10:00` a.m.) and `13` (`1:00` p.m.), the untrimmed mean is already positive (`1.0` to `6.5` minutes late) even though both the 10% trimmed mean (`-4.9` to `-0.8` minutes) and the median (`-7.0` to `-4.0` minutes) show typical flights arriving early.
+
+### Exercise 10
+
+Replace the code in that chunk to pivot those unrounded hourly summaries (`mean_0`, `trimmed_10`, and `median_50`) longer into `summary` and `delay_min`, and plot `delay_min` on the y-axis against `hour` on the x-axis with `geom_line()`, colored by `summary`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to pivot those unrounded hourly summaries (mean_0, trimmed_10, and median_50) longer into summary and delay_min, and plot delay_min on the y-axis against hour on the x-axis with geom_line(), colored by summary. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-10-answer
+#| echo: true
+#| fig-alt: "Line chart of arrival delay in minutes by scheduled departure hour from 5 to 23 across three summaries: mean_0 on top rising from -5.3 to 18.4, trimmed_10 in the middle rising from -8.9 to 10.4, and median_50 on the bottom staying at or below 0 in every hour except hours 21 and 23."
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  mean(x, trim = trim, ...)
+}
+
+flights |>
+  mutate(hour = sched_dep_time %/% 100) |>
+  filter(hour >= 5, !is.na(arr_delay)) |>
+  summarize(
+    mean_0 = delay_mean(arr_delay, na.rm = TRUE),
+    trimmed_10 = delay_mean(arr_delay, trim = 0.10, na.rm = TRUE),
+    median_50 = delay_mean(arr_delay, trim = 0.50, na.rm = TRUE),
+    .by = hour
+  ) |>
+  pivot_longer(-hour, names_to = "summary", values_to = "delay_min") |>
+  ggplot(aes(x = hour, y = delay_min, color = summary)) +
+  geom_line()
+```
+
+###
+
+All three curves climb steadily from early morning until 9:00 p.m. (`hour == 21`) as delays compound across daily aircraft rotations, with `mean_0` floating 8 to 10 minutes above `trimmed_10` all afternoon. Without a zero reference line or formatted clock labels, it is hard to see the exact hour each curve crosses from early to late.
+
+### Exercise 11
+
+Improve the plot. Add a dashed horizontal reference line at `0` (`geom_hline(yintercept = 0, linetype = "dashed", color = "grey40")`), add points on each hour with `geom_point()`, label x-axis breaks every 3 hours (`6 a.m.` through `9 p.m.`), format the y-axis in minutes with `scales::label_number(suffix = " min")` from **scales**, order and label the legend `"Mean (0% trim)"`, `"10% trimmed mean"`, and `"Median (50% trim)"`, and add `theme_minimal()`, a title, axis labels, a takeaway subtitle, and a source caption noting `n = 327,346`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dashed horizontal reference line at 0 (geom_hline(yintercept = 0, linetype = \"dashed\", color = \"grey40\")), add points on each hour with geom_point(), label x-axis breaks every 3 hours (6 a.m. through 9 p.m.), format the y-axis in minutes with scales::label_number(suffix = \" min\") from scales, order and label the legend \"Mean (0% trim)\", \"10% trimmed mean\", and \"Median (50% trim)\", and add theme_minimal(), a title, axis labels, a takeaway subtitle, and a source caption noting n = 327,346. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: lazy-evaluation-and-function-forms-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart of New York City arrival delays by scheduled departure hour from 5 a.m. to 11 p.m. with a dashed on-time line at 0 min (n = 327,346 flights). Mean (0% trim) crosses above 0 min at 10 a.m. and peaks at +18.4 min at 9 p.m., 10% trimmed mean stays early until 2 p.m. and peaks at +10.4 min, and Median (50% trim) stays at or below 0 min in 17 of the 19 hours."
+`%||%` <- function(lhs, rhs) if (!is.null(lhs)) lhs else rhs
+delay_mean <- function(x, trim = NULL, ...) {
+  trim <- trim %||% 0
+  mean(x, trim = trim, ...)
+}
+
+flights |>
+  mutate(hour = sched_dep_time %/% 100) |>
+  filter(hour >= 5, !is.na(arr_delay)) |>
+  summarize(
+    mean_0 = delay_mean(arr_delay, na.rm = TRUE),
+    trimmed_10 = delay_mean(arr_delay, trim = 0.10, na.rm = TRUE),
+    median_50 = delay_mean(arr_delay, trim = 0.50, na.rm = TRUE),
+    .by = hour
+  ) |>
+  pivot_longer(-hour, names_to = "summary", values_to = "delay_min") |>
+  ggplot(aes(x = hour, y = delay_min, color = summary)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(6, 9, 12, 15, 18, 21),
+    labels = c("6 a.m.", "9 a.m.", "12 p.m.", "3 p.m.", "6 p.m.", "9 p.m.")
+  ) +
+  scale_y_continuous(labels = scales::label_number(suffix = " min")) +
+  scale_color_discrete(
+    breaks = c("mean_0", "trimmed_10", "median_50"),
+    labels = c("Mean (0% trim)", "10% trimmed mean", "Median (50% trim)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Arrival Delay by Scheduled Departure Hour in New York City",
+    subtitle = "Right-tail delays push the ordinary mean late by 10 a.m., whereas the 10% trimmed mean\nstays early until 2 p.m. and the median flight arrives on time or early in 17 of 19 hours",
+    x = "Scheduled departure hour",
+    y = "Arrival delay",
+    color = "Summary",
+    caption = "Source: nycflights13 package, Bureau of Transportation Statistics, 2013 (n = 327,346 arrived flights)"
+  )
+```
+
+###
+
+Adding the `0 min` reference line exposes how strongly extreme tail delays pull the ordinary mean upward: `Mean (0% trim)` crosses into late territory four hours earlier (`10 a.m.`) than `10% trimmed mean` (`2 p.m.`), while `Median (50% trim)` stays at or below `0 min` in 17 of the 19 operating hours.
+
+## Summary
+
+This tutorial covered [Chapter 6: Functions](https://adv-r.hadley.nz/functions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how R functions work from the inside out, including their three components, function composition, lexical scoping, lazy evaluation, dot-dot-dot (`...`), exit handlers, and prefix, infix, replacement, and special forms.
+
+For ready-made helpers that temporarily alter options, environment variables, and working directories with `on.exit()`, explore **[withr](https://withr.r-lib.org/)**. For splicing, trailing commas, and checking unused arguments passed through `...`, read **[rlang](https://rlang.r-lib.org/)**'s guide to [tidy dots](https://rlang.r-lib.org/reference/topic-defuse.html) alongside the [Functions chapter of the R Language Definition](https://cran.r-project.org/doc/manuals/r-release/R-lang.html#Functions).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/functions/blob/main/analysis.qmd
+```
+
+###
+
+In general, use positional matching only for the first one or two arguments that every reader recognises, spell out optional argument names in full, and never rely on partial argument matching.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/functions/
+```
+
+###
+
+Whenever you register cleanup code inside a function with `on.exit()`, pass `add = TRUE` so adding another handler later never overwrites an earlier one.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "functions")
+```

@@ -1,0 +1,1252 @@
+---
+title: "Names and Values"
+subtitle: "Bindings, copy-on-modify, shared object sizes, and why modifying data frames in a loop copies repeatedly compared with lists."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 2
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(lobstr)
+library(bench)
+library(rlang)
+library(nycflights13)
+library(scales)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 2: Names and values](https://adv-r.hadley.nz/names-values.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how R binds names to values, when copy-on-modify duplicates vectors or shares references measured with **[lobstr](https://lobstr.r-lib.org/)**, and how modify-in-place and **[rlang](https://rlang.r-lib.org/)** environments prevent repeated copies in loops benchmarked with **[bench](https://bench.r-lib.org/)**.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `names-and-values`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Names and Values"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named names-and-values. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Names and Values\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer -> Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+In R, it is important to understand the distinction between an object and its name. Understanding when R copies an object helps you predict memory usage and write faster code by avoiding accidental copies.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **lobstr**, **bench**, **rlang**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[scales](https://scales.r-lib.org/)**, with `#| message: false` so startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, lobstr, bench, rlang, nycflights13, and scales, with #| message: false so startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(lobstr)
+library(bench)
+library(rlang)
+library(nycflights13)
+library(scales)
+```
+
+###
+
+We use **lobstr** to inspect the internal memory addresses and true sizes of R objects. Pairing **lobstr** with **nycflights13** lets us measure how references behave on a 336,776-row table rather than on three-element toy vectors alone.
+
+## Copy-on-modify and object size
+
+Assignment in R does not give an object a name. Instead, `<-` binds a name on the left-hand side to a value on the right-hand side, and this topic measures how shared references govern memory across vectors, lists, data frames, strings, and integer sequences.
+
+### Exercise 1
+
+Start a new chunk that assigns `flights` (from **nycflights13**) to `f1` and then assigns `f1` to `f2`. Print a one-row tibble reporting whether `f1` and `f2` have the same memory address (`obj_addr(f1) == obj_addr(f2)`), the byte size of `f1` alone (`as.numeric(obj_size(f1))`), and the combined byte size of `f1` and `f2` together (`as.numeric(obj_size(f1, f2))`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that assigns flights (from nycflights13) to f1 and then assigns f1 to f2. Print a one-row tibble reporting whether f1 and f2 have the same memory address (obj_addr(f1) == obj_addr(f2)), the byte size of f1 alone (as.numeric(obj_size(f1))), and the combined byte size of f1 and f2 together (as.numeric(obj_size(f1, f2))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-1-answer
+#| echo: true
+f1 <- flights
+f2 <- f1
+
+tibble(
+  same_address = obj_addr(f1) == obj_addr(f2),
+  size_f1 = as.numeric(obj_size(f1)),
+  size_both = as.numeric(obj_size(f1, f2))
+)
+```
+
+###
+
+An object, or value, does not have a name, because it is actually the name that has a value. Running `f2 <- f1` creates a second binding to the existing 40,650,048-byte table rather than copying it, so `same_address` is `TRUE` and `size_both` stays 40,650,048 bytes.
+
+### Exercise 2
+
+Replace the code in that chunk to summarize `flights` by `origin` into two non-syntactic columns named `1` (the number of flights) and `2` (the number of distinct destinations), then add a column named `3` equal to `1` divided by `2`, rounded to the nearest whole number. Print the resulting tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize flights by origin into two non-syntactic columns named 1 (the number of flights) and 2 (the number of distinct destinations), then add a column named 3 equal to 1 divided by 2, rounded to the nearest whole number. Print the resulting tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-2-answer
+#| echo: true
+flights |>
+  summarize(
+    `1` = n(),
+    `2` = n_distinct(dest),
+    .by = origin
+  ) |>
+  mutate(`3` = round(`1` / `2`))
+```
+
+###
+
+A *syntactic* name must consist of letters, digits, `.`, and `_`, cannot begin with `_` or a digit, and cannot use reserved words such as `TRUE`, `NULL`, `if`, or `function`. Surrounding non-syntactic names like `1`, `2`, and `3` with backticks overrides these rules, letting you compute 1,590 flights per destination at JFK without renaming columns imported from outside R.
+
+### Exercise 3
+
+Replace the code in that chunk to create `x <- c(1, 2, 3)`, bind `y <- x`, change the third element of `y` to `4`, and pass `x` through a function `id_fn <- function(a) a` stored in `z`. Print a one-row tibble showing `x[[3]]`, `y[[3]]`, whether `x` and `y` share an address, and whether `x` and `z` share an address. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to create x <- c(1, 2, 3), bind y <- x, change the third element of y to 4, and pass x through a function id_fn <- function(a) a stored in z. Print a one-row tibble showing x[[3]], y[[3]], whether x and y share an address, and whether x and z share an address. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-3-answer
+#| echo: true
+x <- c(1, 2, 3)
+y <- x
+y[[3]] <- 4
+
+id_fn <- function(a) {
+  a
+}
+z <- id_fn(x)
+
+tibble(
+  x_third = x[[3]],
+  y_third = y[[3]],
+  x_y_same = obj_addr(x) == obj_addr(y),
+  x_z_same = obj_addr(x) == obj_addr(z)
+)
+```
+
+###
+
+Under *copy-on-modify*, modifying `y` leaves the original vector untouched (`x_third` stays `3`), creates a modified copy, and rebinds `y` to that new object (`x_y_same` is `FALSE`). Passing `x` to `id_fn()` follows the same rule and never modifies `x`, so `x` and `z` still point to the exact same object (`x_z_same` is `TRUE`).
+
+### Exercise 4
+
+Elements of lists point to values just as names do. Replace the code in that chunk to create `l1 <- list(1, 2, 3)`, bind `l2 <- l1`, change the third element of `l2` to `4`, and display their shared references with `ref(l1, l2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-4
+#| echo: false
+learnr2::question(
+  "Elements of lists point to values just as names do. Replace the code in that chunk to create l1 <- list(1, 2, 3), bind l2 <- l1, change the third element of l2 to 4, and display their shared references with ref(l1, l2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-4-answer
+#| echo: true
+l1 <- list(1, 2, 3)
+l2 <- l1
+l2[[3]] <- 4
+
+ref(l1, l2)
+```
+
+###
+
+Modifying a list creates a *shallow* copy: the list container and its element bindings are copied, while the values pointed to by unchanged bindings are not. In `ref(l1, l2)`, the first two elements of both lists share local IDs `2` and `3`, and only the updated third element receives a new ID `6`.
+
+### Exercise 5
+
+Data frames are lists of column vectors. Replace the code in that chunk to keep the numeric columns of `flights` in `d1`, copy `d1` to `d2`, add `1` to `d2$dep_delay`, and print a one-row tibble showing the number of columns in `d1`, how many columns still share the same `obj_addr()` between `d1` and `d2`, and the extra bytes added by `d2` (`as.numeric(obj_size(d1, d2) - obj_size(d1))`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-5
+#| echo: false
+learnr2::question(
+  "Data frames are lists of column vectors. Replace the code in that chunk to keep the numeric columns of flights in d1, copy d1 to d2, add 1 to d2$dep_delay, and print a one-row tibble showing the number of columns in d1, how many columns still share the same obj_addr() between d1 and d2, and the extra bytes added by d2 (as.numeric(obj_size(d1, d2) - obj_size(d1))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-5-answer
+#| echo: true
+d1 <- flights |>
+  select(where(is.numeric))
+d2 <- d1
+d2$dep_delay <- d2$dep_delay + 1
+
+tibble(
+  cols = ncol(d1),
+  shared_cols = sum(map2_lgl(d1, d2, \(a, b) obj_addr(a) == obj_addr(b))),
+  extra_bytes = as.numeric(obj_size(d1, d2) - obj_size(d1))
+)
+```
+
+###
+
+If you modify a column of a data frame, only that column needs to be copied, and the others continue to point to their original references. Changing `dep_delay` leaves 13 of the 14 columns shared and allocates just 2,694,656 extra bytes (about 2.69 MB) for the one new 336,776-number vector.
+
+### Exercise 6
+
+Extend that chunk so it also copies `d1` to `d3`, adds `1` across the first row (`d3[1, ] <- d3[1, ] + 1`), and prints a two-row tibble comparing the column modification (`d2`) against the row modification (`d3`) on `shared_cols` and `extra_bytes`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-6
+#| echo: false
+learnr2::question(
+  "Extend that chunk so it also copies d1 to d3, adds 1 across the first row (d3[1, ] <- d3[1, ] + 1), and prints a two-row tibble comparing the column modification (d2) against the row modification (d3) on shared_cols and extra_bytes. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-6-answer
+#| echo: true
+d1 <- flights |>
+  select(where(is.numeric))
+
+d2 <- d1
+d2$dep_delay <- d2$dep_delay + 1
+
+d3 <- d1
+d3[1, ] <- d3[1, ] + 1
+
+tibble(
+  operation = c("Modify one column", "Modify one row"),
+  shared_cols = c(
+    sum(map2_lgl(d1, d2, \(a, b) obj_addr(a) == obj_addr(b))),
+    sum(map2_lgl(d1, d3, \(a, b) obj_addr(a) == obj_addr(b)))
+  ),
+  extra_bytes = c(
+    as.numeric(obj_size(d1, d2) - obj_size(d1)),
+    as.numeric(obj_size(d1, d3) - obj_size(d1))
+  )
+)
+```
+
+###
+
+If you modify a row, every column is modified, which means every column must be copied. Touching a single row of `d1` drops `shared_cols` from 13 to 0 and allocates 26,943,152 extra bytes, ten times the memory cost of modifying an entire column.
+
+### Exercise 7
+
+Character vectors also store references. Replace the code in that chunk to inspect `ref(c("a", "a", "abc", "d"), character = TRUE)`, and below it print a one-row tibble with the byte sizes of `"bananas bananas bananas"`, `rep("bananas bananas bananas", 100)`, and `flights$carrier`, alongside `n_distinct(flights$carrier)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-7
+#| echo: false
+learnr2::question(
+  "Character vectors also store references. Replace the code in that chunk to inspect ref(c(\"a\", \"a\", \"abc\", \"d\"), character = TRUE), and below it print a one-row tibble with the byte sizes of \"bananas bananas bananas\", rep(\"bananas bananas bananas\", 100), and flights$carrier, alongside n_distinct(flights$carrier). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-7-answer
+#| echo: true
+ref(c("a", "a", "abc", "d"), character = TRUE)
+
+banana <- "bananas bananas bananas"
+tibble(
+  one_banana = as.numeric(obj_size(banana)),
+  hundred_bananas = as.numeric(obj_size(rep(banana, 100))),
+  carrier_bytes = as.numeric(obj_size(flights$carrier)),
+  distinct_carriers = n_distinct(flights$carrier)
+)
+```
+
+###
+
+R uses a *global string pool* where each element of a character vector is an 8-byte pointer to a unique string in the pool, so repeating `"bananas bananas bananas"` 100 times grows from 136 bytes to just 928 bytes. Similarly, `flights$carrier` holds 336,776 pointers to only 16 unique airline codes and occupies 2,695,152 bytes, just over 8 bytes per row.
+
+### Exercise 8
+
+Replace the code in that chunk to create a 500,000-number vector `base_vec <- seq(1, 5e5, by = 1)` and a 100-element list `shared_100 <- rep(list(base_vec), 100)`. Print a one-row tibble comparing `as.numeric(obj_size(base_vec))`, `as.numeric(obj_size(shared_100))`, and base R's `as.numeric(object.size(shared_100))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to create a 500,000-number vector base_vec <- seq(1, 5e5, by = 1) and a 100-element list shared_100 <- rep(list(base_vec), 100). Print a one-row tibble comparing as.numeric(obj_size(base_vec)), as.numeric(obj_size(shared_100)), and base R's as.numeric(object.size(shared_100)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-8-answer
+#| echo: true
+base_vec <- seq(1, 5e5, by = 1)
+shared_100 <- rep(list(base_vec), 100)
+
+tibble(
+  base_bytes = as.numeric(obj_size(base_vec)),
+  lobstr_bytes = as.numeric(obj_size(shared_100)),
+  base_r_bytes = as.numeric(object.size(shared_100))
+)
+```
+
+###
+
+Because every element of `shared_100` references the same vector, `obj_size(shared_100)` is 4,000,896 bytes, only 848 bytes larger than `base_vec` itself. Base R's `object.size()` ignores shared references and reports 400,005,648 bytes, overstating the true memory footprint by a factor of 100.
+
+### Exercise 9
+
+Replace the code in that chunk to compare the byte size of compact colon sequences `1:n` against materialized sequences `seq(1, n, by = 1)` across `n = c(10, 1e3, 1e5, 1e6)` in a four-row tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare the byte size of compact colon sequences 1:n against materialized sequences seq(1, n, by = 1) across n = c(10, 1e3, 1e5, 1e6) in a four-row tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-9-answer
+#| echo: true
+tibble(n = c(10, 1e3, 1e5, 1e6)) |>
+  mutate(
+    colon_bytes = map_dbl(n, \(k) as.numeric(obj_size(1:k))),
+    seq_bytes = map_dbl(n, \(k) as.numeric(obj_size(seq(1, k, by = 1))))
+  )
+```
+
+###
+
+R uses *alternative representation* (ALTREP) for `:`, storing only the first and last numbers instead of every integer in between. Every `1:n` sequence stays fixed at 680 bytes, whereas `seq(1, n, by = 1)` allocates 8 bytes per number and reaches 8,000,048 bytes at `n = 1,000,000`.
+
+### Exercise 10
+
+Replace the code in that chunk to measure object size in megabytes (`as.numeric(obj_size(...)) / 1e6`) across `n = c(1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6)` for four length-`n` objects: a shared list repeating `seq(1, 5e5, by = 1)`, a materialized sequence `seq(1, n, by = 1)`, a repeated string `rep("bananas bananas bananas", n)`, and a compact sequence `1:n`. Reshape the result so there is one row per `n` and representation, and print it. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to measure object size in megabytes (as.numeric(obj_size(...)) / 1e6) across n = c(1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6) for four length-n objects: a shared list repeating seq(1, 5e5, by = 1), a materialized sequence seq(1, n, by = 1), a repeated string rep(\"bananas bananas bananas\", n), and a compact sequence 1:n. Reshape the result so there is one row per n and representation, and print it. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-10-answer
+#| echo: true
+base_vec <- seq(1, 5e5, by = 1)
+banana <- "bananas bananas bananas"
+
+tibble(n = c(1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6)) |>
+  mutate(
+    shared_list = map_dbl(n, \(k) as.numeric(obj_size(rep(list(base_vec), k))) / 1e6),
+    materialized_seq = map_dbl(n, \(k) as.numeric(obj_size(seq(1, k, by = 1))) / 1e6),
+    repeated_string = map_dbl(n, \(k) as.numeric(obj_size(rep(banana, k))) / 1e6),
+    compact_colon = map_dbl(n, \(k) as.numeric(obj_size(1:k)) / 1e6)
+  ) |>
+  pivot_longer(-n, names_to = "representation", values_to = "size_mb")
+```
+
+###
+
+At `n = 1,000`, `materialized_seq` and `repeated_string` both take roughly 0.008 MB, while `shared_list` starts at 4.01 MB because it holds one 4.00 MB numeric vector plus 1,000 list pointers. Meanwhile, `compact_colon` remains 0.00068 MB (680 bytes) at every length.
+
+### Exercise 11
+
+Plot `size_mb` against `n` from that reshaped scaling table using lines and points, mapping both color and line type to `representation`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: copy-on-modify-and-object-size-11
+#| echo: false
+learnr2::question(
+  "Plot size_mb against n from that reshaped scaling table using lines and points, mapping both color and line type to representation. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-11-answer
+#| echo: true
+#| fig-alt: "Line chart of object size in megabytes against length n up to 1,000,000 for four R representations. Compact colon sequences stay flat along 0 MB, materialized sequences and repeated strings overlap on a line from 0 to 8 MB, and the shared list rises parallel from 4 MB to 12 MB."
+base_vec <- seq(1, 5e5, by = 1)
+banana <- "bananas bananas bananas"
+
+tibble(n = c(1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6)) |>
+  mutate(
+    shared_list = map_dbl(n, \(k) as.numeric(obj_size(rep(list(base_vec), k))) / 1e6),
+    materialized_seq = map_dbl(n, \(k) as.numeric(obj_size(seq(1, k, by = 1))) / 1e6),
+    repeated_string = map_dbl(n, \(k) as.numeric(obj_size(rep(banana, k))) / 1e6),
+    compact_colon = map_dbl(n, \(k) as.numeric(obj_size(1:k)) / 1e6)
+  ) |>
+  pivot_longer(-n, names_to = "representation", values_to = "size_mb") |>
+  ggplot(aes(x = n, y = size_mb, color = representation, linetype = representation)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Mapping both color and line type reveals why `materialized_seq` and `repeated_string` trace the exact same line from 0 to 8.00 MB. Each 64-bit string-pool pointer in `rep()` occupies 8 bytes, identical to one double-precision number in `seq(1, n, by = 1)`.
+
+### Exercise 12
+
+Improve the plot. Format `n` on the x-axis with commas, give the four representations clear human-readable labels, label both axes with units, remove the legend title, and apply `theme_minimal()`. Add a Title-Case title, a subtitle stating the takeaway about shared pointers and ALTREP sequences, and a caption naming the source. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: copy-on-modify-and-object-size-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format n on the x-axis with commas, give the four representations clear human-readable labels, label both axes with units, remove the legend title, and apply theme_minimal(). Add a Title-Case title, a subtitle stating the takeaway about shared pointers and ALTREP sequences, and a caption naming the source. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: copy-on-modify-and-object-size-12-answer
+#| echo: true
+#| fig-alt: "Polished line chart of memory usage in megabytes across sequence or container lengths up to 1,000,000. Shared lists of a 4 MB vector grow at 8 bytes per pointer to 12 MB, materialized numeric sequences and pooled strings grow to 8 MB, and ALTREP 1:n sequences remain flat at 680 bytes."
+base_vec <- seq(1, 5e5, by = 1)
+banana <- "bananas bananas bananas"
+
+tibble(n = c(1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6)) |>
+  mutate(
+    `Shared list (4 MB vector)` = map_dbl(n, \(k) as.numeric(obj_size(rep(list(base_vec), k))) / 1e6),
+    `Materialized seq(1, n, by = 1)` = map_dbl(n, \(k) as.numeric(obj_size(seq(1, k, by = 1))) / 1e6),
+    `Repeated string (pool)` = map_dbl(n, \(k) as.numeric(obj_size(rep(banana, k))) / 1e6),
+    `Compact 1:n (ALTREP)` = map_dbl(n, \(k) as.numeric(obj_size(1:k)) / 1e6)
+  ) |>
+  pivot_longer(-n, names_to = "representation", values_to = "size_mb") |>
+  ggplot(aes(x = n, y = size_mb, color = representation, linetype = representation)) +
+  geom_line(linewidth = 0.8) +
+  geom_point() +
+  scale_x_continuous(labels = label_comma()) +
+  theme_minimal() +
+  labs(
+    title = "Memory Scaling of Shared References and ALTREP Sequences in R",
+    subtitle = "Shared lists and pooled strings add only 8 bytes per element, while 1:n stays at 680 bytes",
+    x = "Number of elements (n)",
+    y = "Object size (MB)",
+    color = NULL,
+    linetype = NULL,
+    caption = "Source: R memory measurements computed with the lobstr package"
+  )
+```
+
+###
+
+The shared list rises parallel to the 8-byte-per-element lines from 4.01 MB to 12.00 MB instead of multiplying 4.00 MB a million times. Only `1:n` avoids per-element allocation completely, staying flat along zero at 680 bytes even at one million elements.
+
+### Exercise 13
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Measure copy-on-modify and object size scaling
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: copy-on-modify-and-object-size-13
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Measure copy-on-modify and object size scaling In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+8b4d2e1 (HEAD -> main, origin/main) Measure copy-on-modify and object size scaling
+3f9c1a4 Load packages
+1a7e0b2 Initial commit
+```
+
+###
+
+`obj_size(x) + obj_size(y)` equals `obj_size(x, y)` only when there are no shared values between `x` and `y`. Whenever lists, data frames, or character vectors share underlying storage, **lobstr** counts each distinct address once.
+
+## Modify-in-place and environments
+
+Modifying an R object usually creates a copy, with two important exceptions: objects bound to a single name are modified in place, and environments are always modified in place. This topic explores both exceptions, along with unbinding and garbage collection, to explain why modifying a data frame in a loop copies repeatedly compared with a list.
+
+### Exercise 1
+
+Start a new chunk that writes and calls a helper function `check_inplace()` which creates `v <- c(1, 2, 3)`, records its initial `obj_addr()`, modifies `v[[3]] <- 4`, and then creates `w1 <- c(1, 2, 3)` and `w2 <- w1`, records `obj_addr(w2)`, and modifies `w2[[3]] <- 4`, returning a two-row tibble comparing whether `v` and `w2` kept their original addresses. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that writes and calls a helper function check_inplace() which creates v <- c(1, 2, 3), records its initial obj_addr(), modifies v[[3]] <- 4, and then creates w1 <- c(1, 2, 3) and w2 <- w1, records obj_addr(w2), and modifies w2[[3]] <- 4, returning a two-row tibble comparing whether v and w2 kept their original addresses. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-1-answer
+#| echo: true
+check_inplace <- function() {
+  v <- c(1, 2, 3)
+  v_before <- obj_addr(v)
+  v[[3]] <- 4
+
+  w1 <- c(1, 2, 3)
+  w2 <- w1
+  w_before <- obj_addr(w2)
+  w2[[3]] <- 4
+
+  tibble(
+    case = c("Single binding (v)", "Shared binding (w2)"),
+    kept_address = c(obj_addr(v) == v_before, obj_addr(w2) == w_before)
+  )
+}
+
+check_inplace()
+```
+
+###
+
+If an object has a single name bound to it, R applies a modify-in-place optimization so `v` keeps its original memory address (`kept_address` is `TRUE`), and testing inside a function keeps top-level chunk evaluation from holding an extra reference. Adding a second binding `w1` forces `w2[[3]] <- 4` to allocate a new vector (`kept_address` is `FALSE`).
+
+### Exercise 2
+
+Even with a single binding, changing a vector's type forces a copy, which `tracemem()` detects empirically. Replace the code in that chunk to count `tracemem()` copy messages (using `capture.output()`) when assigning integer `4L` into `c(1L, 2L, 3L)` versus assigning double `4` into `c(1L, 2L, 3L)`, and print a two-row tibble with the copy count and final `obj_size()` in bytes for each vector. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-2
+#| echo: false
+learnr2::question(
+  "Even with a single binding, changing a vector's type forces a copy, which tracemem() detects empirically. Replace the code in that chunk to count tracemem() copy messages (using capture.output()) when assigning integer 4L into c(1L, 2L, 3L) versus assigning double 4 into c(1L, 2L, 3L), and print a two-row tibble with the copy count and final obj_size() in bytes for each vector. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-2-answer
+#| echo: true
+copies_int <- capture.output({
+  x_int <- c(1L, 2L, 3L)
+  tracemem(x_int)
+  x_int[[3]] <- 4L
+  untracemem(x_int)
+})
+
+copies_dbl <- capture.output({
+  x_dbl <- c(1L, 2L, 3L)
+  tracemem(x_dbl)
+  x_dbl[[3]] <- 4
+  untracemem(x_dbl)
+})
+
+tibble(
+  assignment = c("Integer 4L", "Double 4"),
+  copies = c(length(copies_int), length(copies_dbl)),
+  bytes = c(as.numeric(obj_size(x_int)), as.numeric(obj_size(x_dbl)))
+)
+```
+
+###
+
+Assigning `4L` updates the 3-integer vector in place with 0 copies and keeps it at 64 bytes. Because `4` is a double rather than an integer, `x_dbl[[3]] <- 4` must coerce the entire vector from 4-byte integers to 8-byte doubles, triggering 1 copy and growing it to 80 bytes.
+
+### Exercise 3
+
+Replace the code in that chunk to simulate a 5-column, 1,000-row numeric data frame `df5` (starting with `set.seed(1)`), compute column medians with `vapply()`, and count `tracemem()` copy messages when subtracting each column's median in a `for` loop on `df5` versus on `as.list(df5)`. Print the two copy counts in a tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to simulate a 5-column, 1,000-row numeric data frame df5 (starting with set.seed(1)), compute column medians with vapply(), and count tracemem() copy messages when subtracting each column's median in a for loop on df5 versus on as.list(df5). Print the two copy counts in a tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-3-answer
+#| echo: true
+df_copies <- capture.output({
+  set.seed(1)
+  df5 <- data.frame(matrix(runif(5 * 1000), ncol = 5))
+  meds5 <- vapply(df5, median, numeric(1))
+  tracemem(df5)
+  for (i in seq_along(meds5)) {
+    df5[[i]] <- df5[[i]] - meds5[[i]]
+  }
+  untracemem(df5)
+})
+
+list_copies <- capture.output({
+  set.seed(1)
+  lst5 <- as.list(data.frame(matrix(runif(5 * 1000), ncol = 5)))
+  tracemem(lst5)
+  for (i in seq_along(meds5)) {
+    lst5[[i]] <- lst5[[i]] - meds5[[i]]
+  }
+  untracemem(lst5)
+})
+
+tibble(
+  container = c("Data frame", "List"),
+  tracemem_copies = c(length(df_copies), length(list_copies))
+)
+```
+
+###
+
+`for` loops have a reputation for being slow in R, and often that slowness is caused by every iteration of the loop creating a copy. Across 5 columns, `[[<-.data.frame` is a regular R function that increments the reference count of `df5` and triggers 10 shallow copies (2 per iteration), whereas list replacement uses primitive C code and triggers 0 copies.
+
+### Exercise 4
+
+Environments are the second exception to copy-on-modify. Replace the code in that chunk to create an environment `e1 <- env(a = 1, b = 2, c = 3)` (from **rlang**), bind `e2 <- e1`, set `e1$c <- 4`, and print a one-row tibble showing `e2$c` and `obj_addr(e1) == obj_addr(e2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-4
+#| echo: false
+learnr2::question(
+  "Environments are the second exception to copy-on-modify. Replace the code in that chunk to create an environment e1 <- env(a = 1, b = 2, c = 3) (from rlang), bind e2 <- e1, set e1$c <- 4, and print a one-row tibble showing e2$c and obj_addr(e1) == obj_addr(e2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-4-answer
+#| echo: true
+e1 <- env(a = 1, b = 2, c = 3)
+e2 <- e1
+e1$c <- 4
+
+tibble(
+  e2_c = e2$c,
+  same_address = obj_addr(e1) == obj_addr(e2)
+)
+```
+
+###
+
+Environments are always modified in place, a property called *reference semantics* because all existing bindings to an environment continue to point to the same updated object (`e2_c` becomes `4` and `same_address` is `TRUE`). Reference semantics let functions remember state across calls and power the **[R6](https://r6.r-lib.org/)** object-oriented programming system.
+
+### Exercise 5
+
+Replace the code in that chunk to compare placing a list inside itself (`lst <- list()`, then `lst[[1]] <- lst`) with placing an environment inside itself (`e <- env()`, then `e$self <- e`). Display both structures with `ref(lst)` and `ref(e)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare placing a list inside itself (lst <- list(), then lst[[1]] <- lst) with placing an environment inside itself (e <- env(), then e$self <- e). Display both structures with ref(lst) and ref(e). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-5-answer
+#| echo: true
+lst <- list()
+lst[[1]] <- lst
+ref(lst)
+
+e <- env()
+e$self <- e
+ref(e)
+```
+
+###
+
+One consequence of reference semantics is that environments can contain themselves, so `ref(e)` shows `self` pointing directly back to local ID `1`. Copy-on-modify prevents a list from becoming circular: `lst[[1]] <- lst` creates a new outer list at ID `1` whose element still points to the earlier empty list at ID `2`.
+
+### Exercise 6
+
+When names are unbound, R's garbage collector reclaims unreachable objects. Replace the code in that chunk to record `as.numeric(mem_used())` before creating `temp_vec <- seq(1, 2e6, by = 1)`, while `temp_vec` is bound, and after removing it with `rm(temp_vec)`. Print a three-row tibble showing each stage and the change in megabytes (`round((bytes - before_bytes) / 1e6, 1)`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-6
+#| echo: false
+learnr2::question(
+  "When names are unbound, R's garbage collector reclaims unreachable objects. Replace the code in that chunk to record as.numeric(mem_used()) before creating temp_vec <- seq(1, 2e6, by = 1), while temp_vec is bound, and after removing it with rm(temp_vec). Print a three-row tibble showing each stage and the change in megabytes (round((bytes - before_bytes) / 1e6, 1)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-6-answer
+#| echo: true
+m_before <- as.numeric(mem_used())
+temp_vec <- seq(1, 2e6, by = 1)
+m_bound <- as.numeric(mem_used())
+rm(temp_vec)
+m_after <- as.numeric(mem_used())
+
+tibble(
+  stage = c("Before allocation", "Bound (2M doubles)", "After rm()"),
+  delta_mb = round((c(m_before, m_bound, m_after) - m_before) / 1e6, 1)
+)
+```
+
+###
+
+R uses a *tracing* garbage collector that walks every object reachable from the global environment and active call stack, freeing the 16.0 MB occupied by `temp_vec` once `rm()` removes its binding (`delta_mb` returns to `0.0`). Because R runs the garbage collector automatically whenever it needs memory, you never need to call `gc()` yourself except to inspect memory usage as `mem_used()` does.
+
+### Exercise 7
+
+Now wrap the two median-centering loops into reusable functions. Replace the code in that chunk to define `center_df(df, meds)`, which subtracts `meds[[i]]` from `df[[i]]` in a `for` loop on a data frame, and `center_list(df, meds)`, which converts `df` with `as.list()`, runs the same loop, and converts back with `list2DF()`. Test both on the 14 numeric columns of `flights` converted to a base `data.frame`, using `na.rm = TRUE` medians, and print a one-row tibble checking `identical()` and the centered median of `dep_delay`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-7
+#| echo: false
+learnr2::question(
+  "Now wrap the two median-centering loops into reusable functions. Replace the code in that chunk to define center_df(df, meds), which subtracts meds[[i]] from df[[i]] in a for loop on a data frame, and center_list(df, meds), which converts df with as.list(), runs the same loop, and converts back with list2DF(). Test both on the 14 numeric columns of flights converted to a base data.frame, using na.rm = TRUE medians, and print a one-row tibble checking identical() and the centered median of dep_delay. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-7-answer
+#| echo: true
+center_df <- function(df, meds) {
+  for (i in seq_along(meds)) {
+    df[[i]] <- df[[i]] - meds[[i]]
+  }
+  df
+}
+
+center_list <- function(df, meds) {
+  y <- as.list(df)
+  for (i in seq_along(meds)) {
+    y[[i]] <- y[[i]] - meds[[i]]
+  }
+  list2DF(y)
+}
+
+flights_num <- flights |>
+  select(where(is.numeric)) |>
+  as.data.frame()
+meds <- vapply(flights_num, median, numeric(1), na.rm = TRUE)
+
+centered_df <- center_df(flights_num, meds)
+centered_lst <- center_list(flights_num, meds)
+
+tibble(
+  identical_result = identical(centered_df, centered_lst),
+  centered_dep_delay_median = median(centered_lst$dep_delay, na.rm = TRUE)
+)
+```
+
+###
+
+Both functions return byte-for-byte identical data frames (`identical_result` is `TRUE`) and shift `dep_delay` from its raw median of `-2` minutes to `0`. Converting with `as.list()` and `list2DF()` copies only column references rather than the 336,776 numbers inside each column.
+
+### Exercise 8
+
+Keep `center_df()` and `center_list()` in that chunk, and replace the `flights` test below them with a **bench** comparison (`bench::mark()`) on a simulated 100-column, 100-row numeric data frame (`set.seed(1)`). Print a two-row tibble with the container name, median runtime in milliseconds, and allocated memory in kilobytes. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-8
+#| echo: false
+learnr2::question(
+  "Keep center_df() and center_list() in that chunk, and replace the flights test below them with a bench comparison (bench::mark()) on a simulated 100-column, 100-row numeric data frame (set.seed(1)). Print a two-row tibble with the container name, median runtime in milliseconds, and allocated memory in kilobytes. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-8-answer
+#| echo: true
+center_df <- function(df, meds) {
+  for (i in seq_along(meds)) {
+    df[[i]] <- df[[i]] - meds[[i]]
+  }
+  df
+}
+
+center_list <- function(df, meds) {
+  y <- as.list(df)
+  for (i in seq_along(meds)) {
+    y[[i]] <- y[[i]] - meds[[i]]
+  }
+  list2DF(y)
+}
+
+set.seed(1)
+df100 <- data.frame(matrix(runif(100 * 100), ncol = 100))
+meds100 <- vapply(df100, median, numeric(1))
+
+bm100 <- bench::mark(
+  `Data frame` = center_df(df100, meds100),
+  `List` = center_list(df100, meds100),
+  iterations = 20
+)
+
+tibble(
+  container = names(bm100$expression),
+  median_ms = round(as.numeric(bm100$median) * 1000, 3),
+  mem_kb = round(as.numeric(bm100$mem_alloc) / 1024)
+)
+```
+
+###
+
+At 100 columns, `center_df()` allocates nearly three times as much memory as `center_list()` (`248` KB versus `86` KB) and runs an order of magnitude slower. Every iteration of `center_df()` copies the 100-column container and its attributes twice, whereas `center_list()` updates each list slot in place.
+
+### Exercise 9
+
+Extend that benchmark across `cols = c(25, 50, 100, 200, 350, 500)` (with 100 rows per column, `set.seed(1)`, and `iterations = 10`), collecting `cols`, `container`, `median_ms`, and `mem_kb` into one 12-row tibble, and print all 12 rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: modify-in-place-and-environments-9
+#| echo: false
+learnr2::question(
+  "Extend that benchmark across cols = c(25, 50, 100, 200, 350, 500) (with 100 rows per column, set.seed(1), and iterations = 10), collecting cols, container, median_ms, and mem_kb into one 12-row tibble, and print all 12 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-9-answer
+#| echo: true
+center_df <- function(df, meds) {
+  for (i in seq_along(meds)) {
+    df[[i]] <- df[[i]] - meds[[i]]
+  }
+  df
+}
+
+center_list <- function(df, meds) {
+  y <- as.list(df)
+  for (i in seq_along(meds)) {
+    y[[i]] <- y[[i]] - meds[[i]]
+  }
+  list2DF(y)
+}
+
+map(c(25, 50, 100, 200, 350, 500), \(p) {
+  set.seed(1)
+  df <- data.frame(matrix(runif(p * 100), ncol = p))
+  meds <- vapply(df, median, numeric(1))
+  bm <- bench::mark(
+    `Data frame` = center_df(df, meds),
+    `List` = center_list(df, meds),
+    iterations = 10
+  )
+  tibble(
+    cols = p,
+    container = names(bm$expression),
+    median_ms = round(as.numeric(bm$median) * 1000, 3),
+    mem_kb = round(as.numeric(bm$mem_alloc) / 1024)
+  )
+}) |>
+  list_rbind() |>
+  print(n = 12)
+```
+
+###
+
+From 50 to 500 columns (a tenfold increase), memory allocated by `List` scales tenfold from 43 KB to 426 KB, while `Data frame` balloons more than fiftyfold from 85 KB to 4,363 KB and runs dozens of times slower. When avoiding R copies requires exotic workarounds, rewriting the bottleneck in C++ with **[Rcpp](https://www.rcpp.org/)** is often cleaner.
+
+### Exercise 10
+
+Plot `median_ms` against `cols` from that 12-row benchmark table using lines and points colored by `container`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: modify-in-place-and-environments-10
+#| echo: false
+learnr2::question(
+  "Plot median_ms against cols from that 12-row benchmark table using lines and points colored by container. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-10-answer
+#| echo: true
+#| fig-alt: "Line chart of median execution time in milliseconds against column count from 25 to 500 for Data frame and List loops. The Data frame curve bends sharply upward while the List curve stays nearly flat near zero."
+center_df <- function(df, meds) {
+  for (i in seq_along(meds)) {
+    df[[i]] <- df[[i]] - meds[[i]]
+  }
+  df
+}
+
+center_list <- function(df, meds) {
+  y <- as.list(df)
+  for (i in seq_along(meds)) {
+    y[[i]] <- y[[i]] - meds[[i]]
+  }
+  list2DF(y)
+}
+
+map(c(25, 50, 100, 200, 350, 500), \(p) {
+  set.seed(1)
+  df <- data.frame(matrix(runif(p * 100), ncol = p))
+  meds <- vapply(df, median, numeric(1))
+  bm <- bench::mark(
+    `Data frame` = center_df(df, meds),
+    `List` = center_list(df, meds),
+    iterations = 10
+  )
+  tibble(
+    cols = p,
+    container = names(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = cols, y = median_ms, color = container)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Because `center_df()` shallow-copies all `p` column pointers on each of its `p` loop iterations, its runtime curves quadratically upward with column count while `center_list()` stays linear along the bottom axis.
+
+### Exercise 11
+
+Improve the plot. Label both axes clearly with units, remove the legend title, and apply `theme_minimal()`. Add a Title-Case title, a subtitle stating why modifying a data frame in a loop scales quadratically compared with modifying a list in place, and a caption naming the source. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: modify-in-place-and-environments-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Label both axes clearly with units, remove the legend title, and apply theme_minimal(). Add a Title-Case title, a subtitle stating why modifying a data frame in a loop scales quadratically compared with modifying a list in place, and a caption naming the source. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: modify-in-place-and-environments-11-answer
+#| echo: true
+#| fig-alt: "Polished line chart comparing loop execution time in milliseconds across 25 to 500 columns for data frames versus lists. Data frame modification curves steeply upward as repeated shallow copies compound, whereas list modification stays flat near zero."
+center_df <- function(df, meds) {
+  for (i in seq_along(meds)) {
+    df[[i]] <- df[[i]] - meds[[i]]
+  }
+  df
+}
+
+center_list <- function(df, meds) {
+  y <- as.list(df)
+  for (i in seq_along(meds)) {
+    y[[i]] <- y[[i]] - meds[[i]]
+  }
+  list2DF(y)
+}
+
+map(c(25, 50, 100, 200, 350, 500), \(p) {
+  set.seed(1)
+  df <- data.frame(matrix(runif(p * 100), ncol = p))
+  meds <- vapply(df, median, numeric(1))
+  bm <- bench::mark(
+    `Data frame` = center_df(df, meds),
+    `List` = center_list(df, meds),
+    iterations = 10
+  )
+  tibble(
+    cols = p,
+    container = names(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = cols, y = median_ms, color = container)) +
+  geom_line(linewidth = 0.8) +
+  geom_point() +
+  theme_minimal() +
+  labs(
+    title = "Loop Runtime When Centering Columns in a Data Frame Versus a List",
+    subtitle = "Data frame replacement copies the container on every iteration,\nwhile primitive list replacement modifies column slots in place",
+    x = "Number of columns",
+    y = "Median execution time (ms)",
+    color = NULL,
+    caption = "Source: R benchmarks computed with the bench package (100 rows per column)"
+  )
+```
+
+###
+
+Converting a data frame to a list before running a column-by-column loop eliminates two container copies per iteration and restores linear scaling across hundreds of columns.
+
+## Summary
+
+This tutorial covered [Chapter 2: Names and values](https://adv-r.hadley.nz/names-values.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how R binds names to values, when copy-on-modify duplicates vectors or shares references measured with **lobstr**, and how modify-in-place and **rlang** environments prevent repeated copies in loops benchmarked with **bench**.
+
+For the underlying C-level details of R's object headers, reference counts, and garbage collector, read the [Profiling R code for memory use](https://cran.r-project.org/doc/manuals/r-release/R-exts.html#Profiling-R-code-for-memory-use) section of *Writing R Extensions* and the [SEXPs](https://cran.r-project.org/doc/manuals/r-release/R-ints.html#SEXPs) section of *R Internals*.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/names-and-values/blob/main/analysis.qmd
+```
+
+###
+
+Understanding the distinction between names and values also prepares you for functional programming in R, where the same underlying function object can be bound to different names across different contexts.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/names-and-values/
+```
+
+###
+
+Memory reported by `mem_used()` will rarely match the memory reported by your operating system, because R and the operating system reclaim freed pages lazily and deleted objects can leave fragmented gaps.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "names-and-values")
+```

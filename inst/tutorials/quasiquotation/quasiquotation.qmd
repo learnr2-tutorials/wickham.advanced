@@ -1,0 +1,1219 @@
+---
+title: "Quasiquotation"
+subtitle: "Quoting and unquoting expressions to reverse the diamond clarity paradox, and generating polynomial models with tidy dots to expose a hidden price cap."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 19
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 19: Quasiquotation](https://adv-r.hadley.nz/quasiquotation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how **[rlang](https://rlang.r-lib.org/)** quotes unevaluated expressions with `expr()` and `enexpr()`, selectively unquotes single values and lists with `!!`, `!!!`, and `:=`, and combines tidy dots with **[purrr](https://purrr.tidyverse.org/)** to generate **[dplyr](https://dplyr.tidyverse.org/)** summaries, **[ggplot2](https://ggplot2.tidyverse.org/)** plots, and polynomial models programmatically.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `quasiquotation`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Quasiquotation"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named quasiquotation. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Quasiquotation\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer -> Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Where quotation is the act of capturing an unevaluated expression, *unquotation* is the ability to selectively evaluate parts of an otherwise quoted expression. Together, they form quasiquotation, one of the three pillars of tidy evaluation alongside quosures and the data mask.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **rlang**, and **[lobstr](https://lobstr.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, and lobstr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+```
+
+###
+
+Quasiquotation makes it easy to create functions that combine code written by the function's author with code written by the function's user. **rlang** supplies the quoting and unquoting tools, while **lobstr** inspects the resulting abstract syntax trees with `ast()`.
+
+## Quoting and unquoting
+
+Every R argument is either evaluated by R's usual rules or quoted as an unevaluated expression, and **rlang**'s quoting functions let you unquote pieces back in with `!!`, `!!!`, and `:=`. This topic builds programmatic **dplyr** and **ggplot2** helpers on `diamonds` and uncovers why Internally Flawless stones appear to sell for a quarter of the median price of flawed stones until carat weight is held constant.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd` that defines a `cement(...)` function which captures its bare-word arguments with `ensyms(...)`, converts each symbol to a string with `as_string()`, and joins them with spaces. Set `time <- "morning"` and `name <- "Hadley"`, then compare `cement(Good, morning, Hadley)`, `cement(Good, time, name)`, and `cement(Good, !!time, !!name)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd that defines a cement(...) function which captures its bare-word arguments with ensyms(...), converts each symbol to a string with as_string(), and joins them with spaces. Set time <- \"morning\" and name <- \"Hadley\", then compare cement(Good, morning, Hadley), cement(Good, time, name), and cement(Good, !!time, !!name). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-1-answer
+#| echo: true
+cement <- function(...) {
+  args <- ensyms(...)
+  paste(map_chr(args, as_string), collapse = " ")
+}
+
+time <- "morning"
+name <- "Hadley"
+
+cement(Good, morning, Hadley)
+cement(Good, time, name)
+cement(Good, !!time, !!name)
+```
+
+###
+
+`paste()` evaluates its arguments so you must quote strings yourself, whereas `cement()` quotes its arguments automatically so you must unquote variables where needed. Without `!!` (pronounced bang-bang), `cement(Good, time, name)` treats the variable names literally and returns `"Good time name"`, while `cement(Good, !!time, !!name)` drops the implicit quotes on both variables to return `"Good morning Hadley"`.
+
+### Exercise 2
+
+Replace the code in that chunk to compare developer quoting against caller quoting. Define `f1 <- function(x) expr(x)` and `f2 <- function(x) enexpr(x)`, call both on `price / carat`, and then define `capture_dots <- function(...) enexprs(...)` and call it on `avg_price = mean(price)` and `avg_carat = mean(carat)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare developer quoting against caller quoting. Define f1 <- function(x) expr(x) and f2 <- function(x) enexpr(x), call both on price / carat, and then define capture_dots <- function(...) enexprs(...) and call it on avg_price = mean(price) and avg_carat = mean(carat). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-2-answer
+#| echo: true
+f1 <- function(x) expr(x)
+f2 <- function(x) enexpr(x)
+
+f1(price / carat)
+f2(price / carat)
+
+capture_dots <- function(...) enexprs(...)
+capture_dots(avg_price = mean(price), avg_carat = mean(carat))
+```
+
+###
+
+Use `enexpr()` and `enexprs()` to capture expressions supplied as arguments by the user, and use `expr()` and `exprs()` to capture expressions that you write directly as the developer. Inside `f1()`, `expr(x)` always captures the literal symbol `x`, whereas `enexpr(x)` inspects the internal promise object to return `price/carat`, and `enexprs(...)` captures both named summary calls in a list.
+
+### Exercise 3
+
+Replace the code in that chunk to compare **rlang**'s symbol-checking `ensym()` with base R's `substitute()`. Define `check_sym <- function(x) ensym(x)` and call it on a bare column name `clarity`, a string `"clarity"`, and a complex call `price / carat` wrapped in `tryCatch(..., error = \(e) class(e)[1])`. Below that, show `substitute()`'s dual behavior with `f4 <- function(x) substitute(x * 2)` called on `a + b`, alongside two-argument `substitute(x * y, list(x = 10, y = quote(a + b)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare rlang's symbol-checking ensym() with base R's substitute(). Define check_sym <- function(x) ensym(x) and call it on a bare column name clarity, a string \"clarity\", and a complex call price / carat wrapped in tryCatch(..., error = \\(e) class(e)[1]). Below that, show substitute()'s dual behavior with f4 <- function(x) substitute(x * 2) called on a + b, alongside two-argument substitute(x * y, list(x = 10, y = quote(a + b))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-3-answer
+#| echo: true
+check_sym <- function(x) ensym(x)
+check_sym(clarity)
+check_sym("clarity")
+tryCatch(check_sym(price / carat), error = \(e) class(e)[1])
+
+f4 <- function(x) substitute(x * 2)
+f4(a + b)
+substitute(x * y, list(x = 10, y = quote(a + b)))
+```
+
+###
+
+`ensym()` verifies that the caller supplied a single variable name (as a symbol or a string) and raises an `"rlang_error"` on arbitrary expressions like `price / carat`. Base R's `quote()`, `substitute()`, and `alist()` do not support unquoting, and `substitute()` can be hard to read in a single-argument call because it simultaneously captures arguments and substitutes bound symbols unless you supply an explicit list as its second argument.
+
+### Exercise 4
+
+Replace the code in that chunk to practice unquoting single expressions with `!!`. Write a helper `mean_rm(var)` that captures `var` as a symbol and returns a quoted `mean(..., na.rm = TRUE)` call, then combine `mean_rm(price)` and `mean_rm(carat)` inside a single division expression. Below that, set `x1 <- expr(x + 1)` and `x2 <- expr(x + 2)` and unquote `x1` divided by `x2` inside `expr()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to practice unquoting single expressions with !!. Write a helper mean_rm(var) that captures var as a symbol and returns a quoted mean(..., na.rm = TRUE) call, then combine mean_rm(price) and mean_rm(carat) inside a single division expression. Below that, set x1 <- expr(x + 1) and x2 <- expr(x + 2) and unquote x1 divided by x2 inside expr(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-4-answer
+#| echo: true
+mean_rm <- function(var) {
+  var <- ensym(var)
+  expr(mean(!!var, na.rm = TRUE))
+}
+
+expr(!!mean_rm(price) / !!mean_rm(carat))
+
+x1 <- expr(x + 1)
+x2 <- expr(x + 2)
+expr(!!x1 / !!x2)
+```
+
+###
+
+`!!` takes a single expression, evaluates it, and inlines the resulting AST into the surrounding template. Because `!!` merges expression trees rather than pasting strings, `expr(!!x1 / !!x2)` preserves operator precedence automatically as `(x + 1)/(x + 2)` rather than `x + 1 / x + 2`.
+
+### Exercise 5
+
+Replace the code in that chunk to build calls in three tricky AST positions: unquoting a function name `fn <- expr(median)` both with outer parentheses inside `expr()` and with `call2()`, unquoting a column symbol `col <- sym("price")` inside prefix `$` on `diamonds`, and unquoting an empty missing argument `arg <- missing_arg()` safely with `maybe_missing()` inside `diamonds[1:3, ...]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build calls in three tricky AST positions: unquoting a function name fn <- expr(median) both with outer parentheses inside expr() and with call2(), unquoting a column symbol col <- sym(\"price\") inside prefix $ on diamonds, and unquoting an empty missing argument arg <- missing_arg() safely with maybe_missing() inside diamonds[1:3, ...]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-5-answer
+#| echo: true
+fn <- expr(median)
+expr((!!fn)(price, na.rm = TRUE))
+call2(fn, expr(price), na.rm = TRUE)
+
+col <- sym("price")
+expr(`$`(diamonds, !!col))
+
+arg <- missing_arg()
+expr(diamonds[1:3, !!maybe_missing(arg)])
+```
+
+###
+
+Replacing the function in a call requires extra parentheses, `expr((!!fn)(...))`, because `expr(!!fn(...))` would call `fn()` first, so `call2()` is often clearer. Special forms like `$` reject `df$!!x` as a syntax error until rewritten in prefix form `` `$`(diamonds, !!col) ``, and `maybe_missing()` lets `expr()` inline an empty subscript in `diamonds[1:3, ]`.
+
+### Exercise 6
+
+Replace the code in that chunk to expose two pitfalls of `!!`: first evaluate `!!TRUE`, `!!!TRUE`, and `with(tibble(x = 1:3), x + !!100)` outside any **rlang** function, and then compare `a <- expr(mean(1:5))` against `b <- expr(mean(!!(1:5)))` using `identical(a, b)`, `expr_print()`, and `ast(!!a)` versus `ast(!!b)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to expose two pitfalls of !!: first evaluate !!TRUE, !!!TRUE, and with(tibble(x = 1:3), x + !!100) outside any rlang function, and then compare a <- expr(mean(1:5)) against b <- expr(mean(!!(1:5))) using identical(a, b), expr_print(), and ast(!!a) versus ast(!!b). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-6-answer
+#| echo: true
+!!TRUE
+!!!TRUE
+with(tibble(x = 1:3), x + !!100)
+
+a <- expr(mean(1:5))
+b <- expr(mean(!!(1:5)))
+identical(a, b)
+expr_print(a)
+expr_print(b)
+ast(!!a)
+ast(!!b)
+```
+
+###
+
+From base R's perspective, `!!` and `!!!` are simply repeated logical negation (`!`), so inside base R's `with()` the expression `!!100` evaluates to `TRUE` (`1`) and silently shifts `1:3` to `2, 3, 4` instead of `101, 102, 103`. Inside `expr()`, `mean(!!(1:5))` builds a non-standard AST holding an inline integer vector `<int: 1L, 2L, 3L, 4L, 5L>` rather than a call to `:`, which `expr_print()` and `ast()` reveal immediately.
+
+### Exercise 7
+
+Now put `exprs()` and the unquote-splice operator `!!!` to work on all 53,940 stones in `diamonds`. Replace the code in that chunk to store a named list of four summary expressions (`n = n()`, rounded `mean_price`, rounded `median_price`, and `mean_carat` rounded to 2 decimal places), print the spliced `summarize()` call with `expr()`, and then evaluate that summary on `diamonds` grouped by `clarity` and sorted from worst clarity (`I1`) to best (`IF`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-7
+#| echo: false
+learnr2::question(
+  "Now put exprs() and the unquote-splice operator !!! to work on all 53,940 stones in diamonds. Replace the code in that chunk to store a named list of four summary expressions (n = n(), rounded mean_price, rounded median_price, and mean_carat rounded to 2 decimal places), print the spliced summarize() call with expr(), and then evaluate that summary on diamonds grouped by clarity and sorted from worst clarity (I1) to best (IF). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-7-answer
+#| echo: true
+metrics <- exprs(
+  n = n(),
+  mean_price = round(mean(price)),
+  median_price = round(median(price)),
+  mean_carat = round(mean(carat), 2)
+)
+
+expr(summarize(diamonds, !!!metrics, .by = clarity))
+
+diamonds |>
+  summarize(!!!metrics, .by = clarity) |>
+  arrange(clarity)
+```
+
+###
+
+Where `!!` is a one-to-one replacement, `!!!` (pronounced bang-bang-bang) is a one-to-many replacement that splices an entire list of expressions into a function call as separate arguments. Look at the paradoxical numbers across all 53,940 diamonds: `median_price` plunges nearly fourfold from `SI2` (\$4,072) and `I1` (\$3,344) down to Internally Flawless `IF` (\$1,080), while `mean_carat` drops from 1.28 and 1.08 carats down to 0.51 carats.
+
+### Exercise 8
+
+Does the same inversion hold for `cut` and `color`? Replace the code in that chunk to write a reusable function `group_profile(data, group_var, target_var)` that captures both column arguments as symbols, builds dynamic output names `mean_<target>` and `median_<target>` with the `:=` operator, and adds `n = n()` and `mean_carat = round(mean(carat), 2)` grouped and sorted by `group_var`. Run it on `diamonds` for `cut` and `price`, then for `color` and `price`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-8
+#| echo: false
+learnr2::question(
+  "Does the same inversion hold for cut and color? Replace the code in that chunk to write a reusable function group_profile(data, group_var, target_var) that captures both column arguments as symbols, builds dynamic output names mean_<target> and median_<target> with the := operator, and adds n = n() and mean_carat = round(mean(carat), 2) grouped and sorted by group_var. Run it on diamonds for cut and price, then for color and price. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-8-answer
+#| echo: true
+group_profile <- function(data, group_var, target_var) {
+  group_var <- ensym(group_var)
+  target_var <- ensym(target_var)
+  mean_name <- paste0("mean_", as_string(target_var))
+  med_name <- paste0("median_", as_string(target_var))
+
+  data |>
+    summarize(
+      n = n(),
+      !!mean_name := round(mean(!!target_var)),
+      !!med_name := round(median(!!target_var)),
+      mean_carat = round(mean(carat), 2),
+      .by = !!group_var
+    ) |>
+    arrange(!!group_var)
+}
+
+group_profile(diamonds, cut, price)
+group_profile(diamonds, color, price)
+```
+
+###
+
+R's grammar forbids expressions on the left-hand side of `=`, so **rlang** repurposes the vestigial `:=` operator (pronounced colon-equals) to let `!!mean_name := ...` generate column names dynamically. Every quality dimension in `diamonds` is confounded by weight: `Ideal` cut has the lowest `median_price` (\$1,810) and lowest `mean_carat` (0.70), while the worst color grade `J` has the highest `median_price` (\$4,234) and heaviest `mean_carat` (1.16).
+
+### Exercise 9
+
+Test whether better clarity raises diamond prices once carat weight is held roughly constant. Replace the code in that chunk to divide all 53,940 stones into four carat bands (`"0.20 to 0.50 ct"`, `"0.51 to 1.00 ct"`, `"1.01 to 1.50 ct"`, and `"Over 1.50 ct"` using breaks at `0`, `0.5`, `1`, `1.5`, and `Inf`), summarize rounded `mean_price` by `carat_band` and `clarity`, and reshape so each carat band is a column sorted by `clarity`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-9
+#| echo: false
+learnr2::question(
+  "Test whether better clarity raises diamond prices once carat weight is held roughly constant. Replace the code in that chunk to divide all 53,940 stones into four carat bands (\"0.20 to 0.50 ct\", \"0.51 to 1.00 ct\", \"1.01 to 1.50 ct\", and \"Over 1.50 ct\" using breaks at 0, 0.5, 1, 1.5, and Inf), summarize rounded mean_price by carat_band and clarity, and reshape so each carat band is a column sorted by clarity. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-9-answer
+#| echo: true
+diamonds |>
+  mutate(
+    carat_band = cut(
+      carat,
+      breaks = c(0, 0.5, 1, 1.5, Inf),
+      labels = c("0.20 to 0.50 ct", "0.51 to 1.00 ct", "1.01 to 1.50 ct", "Over 1.50 ct")
+    )
+  ) |>
+  summarize(
+    mean_price = round(mean(price)),
+    .by = c(carat_band, clarity)
+  ) |>
+  pivot_wider(names_from = carat_band, values_from = mean_price) |>
+  arrange(clarity)
+```
+
+###
+
+Holding carat weight within narrow bands reverses the relationship completely into a textbook case of Simpson's paradox. Inside every single carat band, `mean_price` climbs strictly monotonically across all eight clarity grades from `I1` to `IF`, more than tripling in the `1.01 to 1.50 ct` band from \$3,555 (`I1`) to \$11,464 (`IF`).
+
+### Exercise 10
+
+Replace the code in that chunk to write a programmatic **ggplot2** helper `plot_lines(data, x_var, y_var, group_var)` that captures its three column names with `ensym()` and maps them with `!!` to `x`, `y`, `color`, and `group` with lines and points. Call it on the `carat_band` by `clarity` mean-price table. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: quoting-and-unquoting-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write a programmatic ggplot2 helper plot_lines(data, x_var, y_var, group_var) that captures its three column names with ensym() and maps them with !! to x, y, color, and group with lines and points. Call it on the carat_band by clarity mean-price table. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-10-answer
+#| echo: true
+#| fig-alt: "Line and point chart of mean_price across the eight ordered clarity grades from I1 to IF, with four colored lines for carat_band. Every carat-band line slopes monotonically upward from left to right, rising steepest in 1.01 to 1.50 ct from 3,555 to 11,464 and in Over 1.50 ct from 7,498 to 14,260."
+plot_lines <- function(data, x_var, y_var, group_var) {
+  x_var <- ensym(x_var)
+  y_var <- ensym(y_var)
+  group_var <- ensym(group_var)
+
+  ggplot(
+    data,
+    aes(x = !!x_var, y = !!y_var, color = !!group_var, group = !!group_var)
+  ) +
+    geom_line() +
+    geom_point()
+}
+
+diamonds |>
+  mutate(
+    carat_band = cut(
+      carat,
+      breaks = c(0, 0.5, 1, 1.5, Inf),
+      labels = c("0.20 to 0.50 ct", "0.51 to 1.00 ct", "1.01 to 1.50 ct", "Over 1.50 ct")
+    )
+  ) |>
+  summarize(mean_price = mean(price), .by = c(carat_band, clarity)) |>
+  plot_lines(clarity, mean_price, carat_band)
+```
+
+###
+
+Because `aes()` quotes its arguments with tidy evaluation, unquoting captured symbols with `!!` inside `plot_lines()` builds a reusable plotting function that still returns an ordinary **ggplot2** object ready for extra layers. All four carat-band curves climb steadily from `I1` to `IF`, making it easy to overlay the unadjusted overall trend for direct contrast.
+
+### Exercise 11
+
+Improve the plot. Overlay the unadjusted overall mean price by `clarity` as a dashed black line and points so the reader sees the downward overall trend crossing the four upward-sloping carat-band curves, format the y-axis ticks as dollars using `scales::label_dollar()` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: quoting-and-unquoting-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Overlay the unadjusted overall mean price by clarity as a dashed black line and points so the reader sees the downward overall trend crossing the four upward-sloping carat-band curves, format the y-axis ticks as dollars using scales::label_dollar() from scales, and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: quoting-and-unquoting-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart of mean diamond price in US dollars across clarity grades from I1 (worst) to IF (best). Four solid colored lines for carat bands from 0.20 to 0.50 ct up to Over 1.50 ct all rise monotonically with clarity, while a dashed black curve for all carats combined falls from $5,063 at SI2 down to $2,523 at VVS1 and $2,865 at IF."
+plot_lines <- function(data, x_var, y_var, group_var) {
+  x_var <- ensym(x_var)
+  y_var <- ensym(y_var)
+  group_var <- ensym(group_var)
+
+  ggplot(
+    data,
+    aes(x = !!x_var, y = !!y_var, color = !!group_var, group = !!group_var)
+  ) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 2)
+}
+
+overall_clarity <- diamonds |>
+  summarize(mean_price = mean(price), .by = clarity)
+
+diamonds |>
+  mutate(
+    carat_band = cut(
+      carat,
+      breaks = c(0, 0.5, 1, 1.5, Inf),
+      labels = c("0.20 to 0.50 ct", "0.51 to 1.00 ct", "1.01 to 1.50 ct", "Over 1.50 ct")
+    )
+  ) |>
+  summarize(mean_price = mean(price), .by = c(carat_band, clarity)) |>
+  plot_lines(clarity, mean_price, carat_band) +
+  geom_line(
+    data = overall_clarity,
+    aes(x = clarity, y = mean_price, group = 1),
+    inherit.aes = FALSE,
+    color = "black",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    data = overall_clarity,
+    aes(x = clarity, y = mean_price),
+    inherit.aes = FALSE,
+    color = "black",
+    size = 2
+  ) +
+  scale_y_continuous(labels = scales::label_dollar()) +
+  theme_minimal() +
+  labs(
+    title = "Diamond Price by Clarity Grade and Carat Band",
+    subtitle = "Overall mean price falls from $5,063 (SI2) to $2,865 (IF) (dashed black) because\nflawless stones are cut smaller, yet rises monotonically within every carat band",
+    x = "Clarity grade (worst I1 to best IF)",
+    y = "Mean price",
+    color = "Carat band",
+    caption = "Source: ggplot2::diamonds dataset (n = 53,940)"
+  )
+```
+
+###
+
+Gem cutters cut included rough crystals large to preserve weight while trimming Internally Flawless stones tightly inside defect-free zones, concentrating `IF` stones in the `0.20 to 0.50 ct` band (1,255 of 1,790 `IF` diamonds). Setting `inherit.aes = FALSE` on the dashed reference layers lets `plot_lines()` remain simple while displaying both the confounded aggregate curve and the stratified curves together.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Reverse the diamond clarity paradox with quasiquotation
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: quoting-and-unquoting-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Reverse the diamond clarity paradox with quasiquotation In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+c41e9a8 (HEAD -> main, origin/main) Reverse the diamond clarity paradox with quasiquotation
+7d2b501 Add setup chunk
+19a0f3c Initial commit
+```
+
+###
+
+Quoting with `ensym()` and `exprs()` and unquoting with `!!`, `!!!`, and `:=` let a few lines of wrapper code drive both **dplyr** pipelines and **ggplot2** graphics without duplicating column names. Next we bring those same splicing tools to ordinary `...` functions and full code generation.
+
+## Tidy dots and code generation
+
+Functions that collect `...` with `list2()` gain `!!!` splicing, `:=` dynamic naming, and trailing commas without quoting their arguments, while `exec()`, `call2()`, `new_function()`, and **purrr** build arbitrary R calls and functions from data. This topic generates multi-way array slices and polynomial regression models on `diamonds` and discovers why higher-degree polynomials predict a price of -\$14,410 for a 5-carat diamond.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd` that tests base R's two approaches to indirect specification. First set `xyz <- bquote((x + y + z))` and unquote it inside `bquote(-.(xyz) / 2)`. Then set `col_name <- "price"` and verify with `identical()` that quoting `diamonds$price` matches non-quoting `diamonds[[col_name]]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd that tests base R's two approaches to indirect specification. First set xyz <- bquote((x + y + z)) and unquote it inside bquote(-.(xyz) / 2). Then set col_name <- \"price\" and verify with identical() that quoting diamonds$price matches non-quoting diamonds[[col_name]]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-1-answer
+#| echo: true
+xyz <- bquote((x + y + z))
+bquote(-.(xyz) / 2)
+
+col_name <- "price"
+identical(diamonds$price, diamonds[[col_name]])
+```
+
+###
+
+Base R's `bquote()` unquotes single expressions with `.()`, yet it provides no unquote-splice operator for lists and is awkward to apply to caller-supplied arguments. Instead of unquoting, most base R quoting functions rely on paired *non-quoting* alternatives that disable quoting altogether, such as `[[` for `$`, `rm(list = vars)` for `rm()`, and `library(pkg, character.only = TRUE)` for `library()`.
+
+### Exercise 2
+
+Replace the code in that chunk to practice *tidy dots* in **[tibble](https://tibble.tidyverse.org/)** and **dplyr**, which accept `!!!` and `:=` even on evaluated arguments. Build a two-element list `dfs` holding 1-row summaries for `Fair` and `Ideal` diamonds, splice `dfs` into `bind_rows(!!!dfs)`, and create a 1-column tibble whose column name comes from `var <- "max_price_usd"` and value from `max(diamonds$price)` using `:=`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to practice tidy dots in tibble and dplyr, which accept !!! and := even on evaluated arguments. Build a two-element list dfs holding 1-row summaries for Fair and Ideal diamonds, splice dfs into bind_rows(!!!dfs), and create a 1-column tibble whose column name comes from var <- \"max_price_usd\" and value from max(diamonds$price) using :=. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-2-answer
+#| echo: true
+dfs <- list(
+  diamonds |> filter(cut == "Fair") |> summarize(cut = "Fair", n = n(), max_price = max(price)),
+  diamonds |> filter(cut == "Ideal") |> summarize(cut = "Ideal", n = n(), max_price = max(price))
+)
+
+bind_rows(!!!dfs)
+
+var <- "max_price_usd"
+tibble(!!var := max(diamonds$price))
+```
+
+###
+
+Functions that support `!!!` and `:=` without quoting their arguments are said to have *tidy dots*. Notice the upper bound in that output: `Fair` reaches a maximum price of \$18,574, `Ideal` reaches \$18,806, and the entire 53,940-row `diamonds` dataset tops out at \$18,823.
+
+### Exercise 3
+
+Replace the code in that chunk to give your own function tidy dots with `list2(...)`. Write `set_attr(.x, ...)` so it collects `...` via `list2(...)`, assigns `attributes(.x) <- attr`, and returns `.x`. Test it on `1:3` by combining a named argument `dataset = "diamonds"`, a spliced list `extra <- list(rows = nrow(diamonds), cols = ncol(diamonds))`, a dynamically named attribute `cap_name <- "price_cap"` set to `max(diamonds$price)`, and a trailing comma, then inspect with `str()`. Below that, run `str(dots_list(x = 1, x = 2, .homonyms = "last"))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to give your own function tidy dots with list2(...). Write set_attr(.x, ...) so it collects ... via list2(...), assigns attributes(.x) <- attr, and returns .x. Test it on 1:3 by combining a named argument dataset = \"diamonds\", a spliced list extra <- list(rows = nrow(diamonds), cols = ncol(diamonds)), a dynamically named attribute cap_name <- \"price_cap\" set to max(diamonds$price), and a trailing comma, then inspect with str(). Below that, run str(dots_list(x = 1, x = 2, .homonyms = \"last\")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-3-answer
+#| echo: true
+set_attr <- function(.x, ...) {
+  attr <- list2(...)
+  attributes(.x) <- attr
+  .x
+}
+
+extra <- list(rows = nrow(diamonds), cols = ncol(diamonds))
+cap_name <- "price_cap"
+
+1:3 |>
+  set_attr(
+    dataset = "diamonds",
+    !!!extra,
+    !!cap_name := max(diamonds$price),
+  ) |>
+  str()
+
+str(dots_list(x = 1, x = 2, .homonyms = "last"))
+```
+
+###
+
+All you need to give your own function tidy dots is `list2(...)`, which also ignores a trailing comma so callers can reorder lines cleanly, while naming the first formal argument `.x` avoids colliding with an attribute named `x`. Underneath, `list2()` wraps `dots_list()`, whose `.homonyms` argument controls whether duplicate names keep all entries, the `"first"`, the `"last"`, or throw an `"error"`.
+
+### Exercise 4
+
+What if you want to splice arguments into a base R function like `mean()` or `lm()` that does not use `list2()`? Replace the code in that chunk to map `exec()` across a named vector of function names `funs <- c(mean = "mean", median = "median", sd = "sd", max = "max")` on `diamonds$price` (rounded to 1 decimal place), and then compare `exec("mean", x = diamonds$price, !!!params)` against base R's `do.call("mean", c(list(x = diamonds$price), params))` using `params <- list(trim = 0.1, na.rm = TRUE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-4
+#| echo: false
+learnr2::question(
+  "What if you want to splice arguments into a base R function like mean() or lm() that does not use list2()? Replace the code in that chunk to map exec() across a named vector of function names funs <- c(mean = \"mean\", median = \"median\", sd = \"sd\", max = \"max\") on diamonds$price (rounded to 1 decimal place), and then compare exec(\"mean\", x = diamonds$price, !!!params) against base R's do.call(\"mean\", c(list(x = diamonds$price), params)) using params <- list(trim = 0.1, na.rm = TRUE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-4-answer
+#| echo: true
+funs <- c(mean = "mean", median = "median", sd = "sd", max = "max")
+round(map_dbl(funs, exec, diamonds$price), 1)
+
+params <- list(trim = 0.1, na.rm = TRUE)
+round(exec("mean", x = diamonds$price, !!!params), 1)
+round(do.call("mean", c(list(x = diamonds$price), params)), 1)
+```
+
+###
+
+Where `call2()` constructs an unevaluated call, `exec()` evaluates it immediately and lets you mix direct arguments with a spliced list via `!!!`, avoiding `do.call()`'s manual list concatenation. Trimming the top and bottom 10% of prices pulls the mean of `diamonds$price` down from \$3,932.8 to \$3,159.0 because right-skewed high-price stones stretch the upper tail up to \$18,823.0.
+
+### Exercise 5
+
+Our first code-generation case study extracts a 2D slice along any dimension of a multi-way array. Replace the code in that chunk to cross-tabulate all 53,940 diamonds into a 3D array `diamond_arr <- xtabs(~ cut + color + clarity, data = diamonds)` and write `slice_expr(x, along, index)` that builds `rep(list(missing_arg()), length(dim(x)))`, sets `indices[[along]] <- index`, and returns `expr((!!ensym(x))[!!!indices])`. Print `dim(diamond_arr)`, the generated call `slice_expr(diamond_arr, 3, 8)`, and `eval(slice_expr(diamond_arr, 3, 8))` to inspect Internally Flawless (`IF`, slice 8) counts by `cut` and `color`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-5
+#| echo: false
+learnr2::question(
+  "Our first code-generation case study extracts a 2D slice along any dimension of a multi-way array. Replace the code in that chunk to cross-tabulate all 53,940 diamonds into a 3D array diamond_arr <- xtabs(~ cut + color + clarity, data = diamonds) and write slice_expr(x, along, index) that builds rep(list(missing_arg()), length(dim(x))), sets indices[[along]] <- index, and returns expr((!!ensym(x))[!!!indices]). Print dim(diamond_arr), the generated call slice_expr(diamond_arr, 3, 8), and eval(slice_expr(diamond_arr, 3, 8)) to inspect Internally Flawless (IF, slice 8) counts by cut and color. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-5-answer
+#| echo: true
+diamond_arr <- xtabs(~ cut + color + clarity, data = diamonds)
+dim(diamond_arr)
+
+slice_expr <- function(x, along, index) {
+  x_sym <- ensym(x)
+  indices <- rep(list(missing_arg()), length(dim(x)))
+  indices[[along]] <- index
+  expr((!!x_sym)[!!!indices])
+}
+
+slice_expr(diamond_arr, 3, 8)
+eval(slice_expr(diamond_arr, 3, 8))
+```
+
+###
+
+Splicing a list of `missing_arg()` placeholders with `!!!` generates `diamond_arr[, , 8]` cleanly regardless of whether an array has 3 dimensions or 10. Across the 5 by 7 by 8 contingency cube, `Ideal` cut holds 1,212 of all 1,790 Internally Flawless stones (peaking at 491 in color `G`), while `Fair` cut holds only 9 in total.
+
+### Exercise 6
+
+Our second case study combines quasiquotation with `map2()` and `reduce()` from **purrr** to turn a vector of model coefficients into a readable R expression. Replace the code in that chunk to fit `lm(price ~ carat + depth + table, data = diamonds)`, extract the rounded intercept `b0` and slope vector `b_slopes`, convert `names(b_slopes)` to symbols with `syms()`, pair each symbol and slope into `(sym * coef)` with `map2()`, fold `c(b0, summands)` with `reduce()` using `+`, and print both the generated expression `eq` and its syntax tree `ast(!!eq)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-6
+#| echo: false
+learnr2::question(
+  "Our second case study combines quasiquotation with map2() and reduce() from purrr to turn a vector of model coefficients into a readable R expression. Replace the code in that chunk to fit lm(price ~ carat + depth + table, data = diamonds), extract the rounded intercept b0 and slope vector b_slopes, convert names(b_slopes) to symbols with syms(), pair each symbol and slope into (sym * coef) with map2(), fold c(b0, summands) with reduce() using +, and print both the generated expression eq and its syntax tree ast(!!eq). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-6-answer
+#| echo: true
+fit_lin <- lm(price ~ carat + depth + table, data = diamonds)
+coefs <- round(coef(fit_lin))
+b0 <- unname(coefs[[1]])
+b_slopes <- coefs[-1]
+
+summands <- map2(syms(names(b_slopes)), unname(b_slopes), \(s, v) expr((!!s * !!v)))
+eq <- reduce(c(b0, summands), \(lhs, rhs) expr(!!lhs + !!rhs))
+
+eq
+ast(!!eq)
+```
+
+###
+
+`syms()` turns a character vector of column names into a list of symbols, `map2()` builds each product AST, and `reduce()` nests them left-to-right into `13003 + (carat * 7859) + (depth * -151) + (table * -104)`. Because `ast()` quotes its own input, unquoting `!!eq` tells `ast()` to draw the tree stored inside `eq` rather than the single symbol `eq`.
+
+### Exercise 7
+
+Now generalize that map-reduce pattern to generate polynomial regression formulas of any degree. Replace the code in that chunk to write `poly_formula(outcome, var, degree)` that captures `outcome` and `var` with `ensym()`, maps `seq_len(degree)` so `k == 1L` produces `var` and `k > 1L` produces `expr(I((!!var)^!!k))`, reduces the terms with `+`, and returns `expr(!!outcome ~ !!rhs)`. Print `poly_formula(price, carat, d)` for degrees `1` through `4`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-7
+#| echo: false
+learnr2::question(
+  "Now generalize that map-reduce pattern to generate polynomial regression formulas of any degree. Replace the code in that chunk to write poly_formula(outcome, var, degree) that captures outcome and var with ensym(), maps seq_len(degree) so k == 1L produces var and k > 1L produces expr(I((!!var)^!!k)), reduces the terms with +, and returns expr(!!outcome ~ !!rhs). Print poly_formula(price, carat, d) for degrees 1 through 4. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-7-answer
+#| echo: true
+poly_formula <- function(outcome, var, degree) {
+  outcome <- ensym(outcome)
+  var <- ensym(var)
+  terms <- map(seq_len(degree), \(k) if (k == 1L) var else expr(I((!!var)^!!k)))
+  rhs <- reduce(terms, \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!outcome ~ !!rhs)
+}
+
+walk(1:4, \(d) print(poly_formula(price, carat, d)))
+```
+
+###
+
+Wrapping higher powers inside `I(...)` prevents R's formula syntax from treating `^` as interaction expansion and instead raises `carat` arithmetically to integer powers `2L`, `3L`, and `4L`. One 7-line generator produces clean model formulas of arbitrary degree without string pasting or `parse()`.
+
+### Exercise 8
+
+Fit all four generated formulas on the full 53,940-row `diamonds` dataset using `exec("lm", formula = form, data = diamonds)`. Replace the code in that chunk to map over degrees `1:4` and bind a summary tibble with `degree`, `formula = expr_text(form)`, rounded `rmse`, `r_squared` rounded to 3 decimal places, and rounded predicted prices at `2`, `3`, and `5` carats. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-8
+#| echo: false
+learnr2::question(
+  "Fit all four generated formulas on the full 53,940-row diamonds dataset using exec(\"lm\", formula = form, data = diamonds). Replace the code in that chunk to map over degrees 1:4 and bind a summary tibble with degree, formula = expr_text(form), rounded rmse, r_squared rounded to 3 decimal places, and rounded predicted prices at 2, 3, and 5 carats. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-8-answer
+#| echo: true
+poly_formula <- function(outcome, var, degree) {
+  outcome <- ensym(outcome)
+  var <- ensym(var)
+  terms <- map(seq_len(degree), \(k) if (k == 1L) var else expr(I((!!var)^!!k)))
+  rhs <- reduce(terms, \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!outcome ~ !!rhs)
+}
+
+map(1:4, \(d) {
+  form <- poly_formula(price, carat, d)
+  fit <- exec("lm", formula = form, data = diamonds)
+  preds <- predict(fit, newdata = tibble(carat = c(2, 3, 5)))
+  tibble(
+    degree = d,
+    formula = expr_text(form),
+    rmse = round(sqrt(mean(resid(fit)^2))),
+    r_squared = round(summary(fit)$r.squared, 3),
+    pred_2ct = round(preds[[1]]),
+    pred_3ct = round(preds[[2]]),
+    pred_5ct = round(preds[[3]])
+  )
+}) |>
+  list_rbind()
+```
+
+###
+
+Look at the dramatic divergence in `pred_5ct`: while in-sample `rmse` improves steadily from \$1,549 (degree 1) to \$1,466 (degree 3) and \$1,440 (degree 4), the degree-3 cubic model predicts **-\$14,410** for a 5-carat diamond! Even at 2 carats, all four models agree closely between \$13,256 and \$14,209, so something above 2 carats is twisting higher-degree polynomials downward.
+
+### Exercise 9
+
+Before diagnosing the data, use our third case study, `new_function()`, to compile the cubic model's coefficients into a standalone R function whose body shows the exact polynomial arithmetic. Replace the code in that chunk to extract the cubic fit's rounded coefficients (`round(unname(coef(fit3)), 2)`), build `body_expr` with `map2()` and `reduce()` over powers `0:3` of `carat`, construct `cubic_price <- new_function(exprs(carat = ), body_expr)`, print `body(cubic_price)`, and evaluate `round(cubic_price(c(0.5, 1, 2, 3, 5)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-9
+#| echo: false
+learnr2::question(
+  "Before diagnosing the data, use our third case study, new_function(), to compile the cubic model's coefficients into a standalone R function whose body shows the exact polynomial arithmetic. Replace the code in that chunk to extract the cubic fit's rounded coefficients (round(unname(coef(fit3)), 2)), build body_expr with map2() and reduce() over powers 0:3 of carat, construct cubic_price <- new_function(exprs(carat = ), body_expr), print body(cubic_price), and evaluate round(cubic_price(c(0.5, 1, 2, 3, 5))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-9-answer
+#| echo: true
+fit3 <- lm(price ~ carat + I(carat^2L) + I(carat^3L), data = diamonds)
+b_vec <- round(unname(coef(fit3)), 2)
+
+terms <- map2(b_vec, 0:3, \(b, k) {
+  if (k == 0L) b else if (k == 1L) expr(!!b * carat) else expr(!!b * carat^!!k)
+})
+body_expr <- reduce(terms, \(lhs, rhs) expr(!!lhs + !!rhs))
+cubic_price <- new_function(exprs(carat = ), body_expr)
+
+body(cubic_price)
+round(cubic_price(c(0.5, 1, 2, 3, 5)))
+```
+
+###
+
+`new_function()` builds an R function directly from its formal arguments (`exprs(carat = )`, where an empty right-hand side creates a required argument with no default) and its body expression, inlining the constants so the function carries no reference to the 53,940-row model object. Inspecting `body(cubic_price)` reveals the culprit immediately: a massive positive quadratic term (`5813.26 * carat^2L`) paired with a steep negative cubic term (`-1308.84 * carat^3L`) that dominates past 3 carats (`-1308.84 * 125 = -163,605` at 5 carats).
+
+### Exercise 10
+
+Why did ordinary least squares choose `-1308.84 * carat^3L`? Test for a price ceiling in `diamonds`: replace the code in that chunk to group all 53,940 stones into five carat bins (`"0.20-1.00"`, `"1.01-2.00"`, `"2.01-2.50"`, `"2.51-3.00"`, and `"3.01-5.01"` with breaks at `0`, `1`, `2`, `2.5`, `3`, and `5.1`) and summarize `n = n()`, rounded `mean_price`, `max_price = max(price)`, and `pct_near_cap = round(mean(price >= 18000), 3)`, sorted by bin. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: tidy-dots-and-code-generation-10
+#| echo: false
+learnr2::question(
+  "Why did ordinary least squares choose -1308.84 * carat^3L? Test for a price ceiling in diamonds: replace the code in that chunk to group all 53,940 stones into five carat bins (\"0.20-1.00\", \"1.01-2.00\", \"2.01-2.50\", \"2.51-3.00\", and \"3.01-5.01\" with breaks at 0, 1, 2, 2.5, 3, and 5.1) and summarize n = n(), rounded mean_price, max_price = max(price), and pct_near_cap = round(mean(price >= 18000), 3), sorted by bin. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-10-answer
+#| echo: true
+diamonds |>
+  mutate(
+    carat_bin = cut(
+      carat,
+      breaks = c(0, 1, 2, 2.5, 3, 5.1),
+      labels = c("0.20-1.00", "1.01-2.00", "2.01-2.50", "2.51-3.00", "3.01-5.01")
+    )
+  ) |>
+  summarize(
+    n = n(),
+    mean_price = round(mean(price)),
+    max_price = max(price),
+    pct_near_cap = round(mean(price >= 18000), 3),
+    .by = carat_bin
+  ) |>
+  arrange(carat_bin)
+```
+
+###
+
+`diamonds` is artificially truncated at \$18,823: higher-priced stones were excluded when the dataset was compiled! Because any 3-to-5-carat stone still present in the table had to sell for \$18,823 or less (typically low-clarity `I1` and `SI2` stones), `mean_price` stalls around \$15,243 to \$15,473 above 2.0 carats instead of continuing its convex climb, tricking cubic regression into bending sharply over a cliff.
+
+### Exercise 11
+
+Visualize all four generated polynomial models against the observed data across the full 0.2 to 5.0 carat range. Replace the code in that chunk to compute tenth-carat empirical mean prices (`carat_tenth = round(carat, 1)`) across all 53,940 diamonds, evaluate degrees `1` through `4` on `carat = seq(0.2, 5.0, by = 0.05)` using `poly_formula()` and `exec("lm", ...)`, and plot the empirical points alongside the four colored prediction curves. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: tidy-dots-and-code-generation-11
+#| echo: false
+learnr2::question(
+  "Visualize all four generated polynomial models against the observed data across the full 0.2 to 5.0 carat range. Replace the code in that chunk to compute tenth-carat empirical mean prices (carat_tenth = round(carat, 1)) across all 53,940 diamonds, evaluate degrees 1 through 4 on carat = seq(0.2, 5.0, by = 0.05) using poly_formula() and exec(\"lm\", ...), and plot the empirical points alongside the four colored prediction curves. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-11-answer
+#| echo: true
+#| fig-alt: "Scatter and line plot of price by carat from 0.2 to 5.0 carats. Thirty-eight dark points show tenth-carat empirical mean prices rising steeply to about 15,000 to 18,500 between 2 and 5 carats, while four polynomial lines diverge past 2.5 carats: Degree 1 rises to 36,526, Degree 2 rises to 44,250, Degree 3 plunges below zero to -14,410 at 5 carats, and Degree 4 dips near 4 carats before rising to 19,265."
+poly_formula <- function(outcome, var, degree) {
+  outcome <- ensym(outcome)
+  var <- ensym(var)
+  terms <- map(seq_len(degree), \(k) if (k == 1L) var else expr(I((!!var)^!!k)))
+  rhs <- reduce(terms, \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!outcome ~ !!rhs)
+}
+
+binned_means <- diamonds |>
+  mutate(carat = round(carat, 1)) |>
+  summarize(mean_price = mean(price), .by = carat)
+
+grid <- tibble(carat = seq(0.2, 5.0, by = 0.05))
+poly_curves <- map(1:4, \(d) {
+  fit <- exec("lm", formula = poly_formula(price, carat, d), data = diamonds)
+  grid |> mutate(model = paste("Degree", d), pred_price = predict(fit, newdata = grid))
+}) |>
+  list_rbind()
+
+ggplot(poly_curves, aes(x = carat, y = pred_price, color = model)) +
+  geom_point(
+    data = binned_means,
+    aes(x = carat, y = mean_price),
+    inherit.aes = FALSE
+  ) +
+  geom_line()
+```
+
+###
+
+Below 2.2 carats, where 98.4% of the 53,940 diamonds sit, all four curves track the empirical tenth-carat means closely, explaining why `rmse` barely separates them. Above 2.5 carats, the flat ceiling of observed points pulls `Degree 3` into a nosedive below zero and forces `Degree 4` into an S-shaped oscillation.
+
+### Exercise 12
+
+Improve the plot. Add horizontal dashed reference lines at `\$0` and at the dataset's `\$18,823` price cap (`max(diamonds$price)`), format the x-axis with `" ct"` suffixes and the y-axis as dollars with **scales**, and give the plot `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: tidy-dots-and-code-generation-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add horizontal dashed reference lines at $0 and at the dataset's $18,823 price cap (max(diamonds$price)), format the x-axis with \" ct\" suffixes and the y-axis as dollars with scales, and give the plot theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: tidy-dots-and-code-generation-12-answer
+#| echo: true
+#| fig-alt: "Line and scatter chart of polynomial price predictions from Degree 1 to Degree 4 versus tenth-carat observed mean prices across 0.2 to 5.0 ct, with dashed horizontal reference lines at $18,823 and $0. Observed tenth-carat means plateau right below the $18,823 cap above 2.2 ct, causing Degree 3 to peak near 3 ct and plunge below $0 to -$14,410 at 5 ct while Degrees 1 and 2 climb to $36,526 and $44,250."
+poly_formula <- function(outcome, var, degree) {
+  outcome <- ensym(outcome)
+  var <- ensym(var)
+  terms <- map(seq_len(degree), \(k) if (k == 1L) var else expr(I((!!var)^!!k)))
+  rhs <- reduce(terms, \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!outcome ~ !!rhs)
+}
+
+binned_means <- diamonds |>
+  mutate(carat = round(carat, 1)) |>
+  summarize(mean_price = mean(price), .by = carat)
+
+grid <- tibble(carat = seq(0.2, 5.0, by = 0.05))
+poly_curves <- map(1:4, \(d) {
+  fit <- exec("lm", formula = poly_formula(price, carat, d), data = diamonds)
+  grid |> mutate(model = paste("Degree", d), pred_price = predict(fit, newdata = grid))
+}) |>
+  list_rbind()
+
+ggplot(poly_curves, aes(x = carat, y = pred_price, color = model)) +
+  geom_hline(yintercept = max(diamonds$price), linetype = "dashed", color = "grey40") +
+  geom_hline(yintercept = 0, linetype = "dotted", color = "grey50") +
+  geom_point(
+    data = binned_means,
+    aes(x = carat, y = mean_price),
+    inherit.aes = FALSE,
+    color = "grey20",
+    alpha = 0.8,
+    size = 1.8
+  ) +
+  geom_line(linewidth = 0.85) +
+  scale_x_continuous(labels = scales::label_number(suffix = " ct")) +
+  scale_y_continuous(labels = scales::label_dollar()) +
+  theme_minimal() +
+  labs(
+    title = "Polynomial Price Predictions by Carat Weight in Diamonds",
+    subtitle = "Right-censoring at $18,823 flattens observed means (points) past 2.2 ct,\ntricking a cubic fit into predicting -$14,410 at 5 ct",
+    x = "Carat weight",
+    y = "Diamond price",
+    color = "Polynomial model",
+    caption = "Source: ggplot2::diamonds dataset (n = 53,940, prices capped at $18,823)"
+  )
+```
+
+###
+
+Generating degrees 1 through 4 programmatically let us audit in-sample fit alongside full-range behavior in one pass rather than trusting the lowest RMSE blindly. Quasiquotation originated with philosopher Willard van Orman Quine in the 1940s and entered Lisp in the mid-1970s before Lionel Henry and Hadley Wickham adapted it into tidy evaluation for R's ubiquitous quoting functions.
+
+## Summary
+
+This tutorial covered [Chapter 19: Quasiquotation](https://adv-r.hadley.nz/quasiquotation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how **rlang** quotes unevaluated expressions with `expr()` and `enexpr()`, selectively unquotes single values and lists with `!!`, `!!!`, and `:=`, and combines tidy dots with **purrr** to generate **dplyr** summaries, **ggplot2** plots, and polynomial models programmatically.
+
+For the full **rlang** reference on defusing, injecting, and forwarding arguments, read the [Metaprogramming](https://rlang.r-lib.org/reference/topic-metaprogramming.html) topic guides. For the design rules behind base R's quoting modelling and plotting functions, read Thomas Lumley's [Standard Nonstandard Evaluation Rules](https://developer.r-project.org/nonstandard-eval.pdf).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/quasiquotation/blob/main/analysis.qmd
+```
+
+###
+
+When used alone, quasiquotation shines at code generation, letting functions construct calls, formulas, and new functions without fragile string manipulation. In the next tutorial, "Evaluation," quosures and data masks combine with quasiquotation to evaluate captured expressions cleanly inside data frames.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/quasiquotation/
+```
+
+###
+
+Whenever you are unsure whether a function quotes an argument or evaluates it normally, test that argument outside the function first. If evaluating it on its own fails or produces something different, the argument is quoted and ready for quasiquotation when powered by **rlang**.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "quasiquotation")
+```

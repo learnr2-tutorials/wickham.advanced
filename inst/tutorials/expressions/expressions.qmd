@@ -1,0 +1,1189 @@
+---
+title: "Expressions"
+subtitle: "Abstract syntax trees, call objects, and operator precedence in airport delay filters, and recursive AST walkers that measure how native pipes reshape multi-step pipelines."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 18
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(rlang)
+library(scales)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 18: Expressions](https://adv-r.hadley.nz/expressions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how **[rlang](https://rlang.r-lib.org/)** and **[lobstr](https://lobstr.r-lib.org/)** capture, inspect, construct, and parse R code as abstract syntax trees, and how recursive functions walk those trees to detect free variables and measure pipeline structure.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `expressions`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Expressions"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named expressions. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Expressions\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+To compute on the language, we first need to separate our description of an action from the action itself. Capturing code as an expression lets you inspect and modify its structure before R ever evaluates it.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **lobstr**, **rlang**, and **[scales](https://scales.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, rlang, and scales, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(rlang)
+library(scales)
+```
+
+###
+
+**rlang** provides tools to capture, construct, and parse expressions, while **lobstr** draws their tree hierarchy in the console. Testing those expression tools on `flights` from **nycflights13** shows what R's parser actually builds when code runs on 336,776 real flights.
+
+## Trees, calls, and parsing
+
+Expressions are also called *abstract syntax trees* (ASTs) because the structure of R code is hierarchical and naturally forms a tree of constants, symbols, and function calls. This topic inspects how R parses expressions and discovers how one operator-precedence rule corrupts a delay filter across New York City airports.
+
+### Exercise 1
+
+Running `y <- x * 10` directly fails when `x` does not yet exist, whereas `expr()` from **rlang** captures the code without running it. Start a new chunk that stores `z <- expr(y <- x * 10)`, prints `z`, sets `x <- 4`, evaluates `eval(z)`, and prints `y`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-1
+#| echo: false
+learnr2::question(
+  "Running y <- x * 10 directly fails when x does not yet exist, whereas expr() from rlang captures the code without running it. Start a new chunk that stores z <- expr(y <- x * 10), prints z, sets x <- 4, evaluates eval(z), and prints y. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-1-answer
+#| echo: true
+z <- expr(y <- x * 10)
+z
+x <- 4
+eval(z)
+y
+```
+
+###
+
+`expr()` returns an expression, an object that captures the structure of the code without evaluating it. Once `x <- 4` is defined in the environment, `eval(z)` executes the captured assignment and binds `y` to `40`.
+
+### Exercise 2
+
+Every infix operator in R is a function call in disguise, and `ast()` from **lobstr** draws the resulting call tree from top to bottom. Replace the code in that chunk to call `ast()` on four expressions: `y <- x * 10`, its prefix equivalent `` `<-`(y, `*`(x, 10)) ``, `y <- x`, and `y < -x`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-2
+#| echo: false
+learnr2::question(
+  "Every infix operator in R is a function call in disguise, and ast() from lobstr draws the resulting call tree from top to bottom. Replace the code in that chunk to call ast() on four expressions: y <- x * 10, its prefix equivalent `<-`(y, `*`(x, 10)), y <- x, and y < -x. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-2-answer
+#| echo: true
+ast(y <- x * 10)
+ast(`<-`(y, `*`(x, 10)))
+ast(y <- x)
+ast(y < -x)
+```
+
+###
+
+Syntax trees are *abstract* because they drop comments and whitespace, producing the exact same `<-` and `*` tree whether you write infix `y <- x * 10` or prefix `` `<-`(y, `*`(x, 10)) ``. The one place where a space changes the AST is `y < -x`, which splits the assignment token `<-` into a comparison `<` wrapping a unary `-` call.
+
+### Exercise 3
+
+The leaves of every AST are either scalar *constants* or *symbols*. Replace the code in that chunk to check `is_syntactic_literal()` on `60`, `"JFK"`, and `expr(dep_delay)`, check `identical(expr(60), 60)`, and convert `"dep_delay"` into a symbol `col_sym <- sym("dep_delay")` before printing `col_sym`, `is_symbol(col_sym)`, and `as_string(col_sym)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-3
+#| echo: false
+learnr2::question(
+  "The leaves of every AST are either scalar constants or symbols. Replace the code in that chunk to check is_syntactic_literal() on 60, \"JFK\", and expr(dep_delay), check identical(expr(60), 60), and convert \"dep_delay\" into a symbol col_sym <- sym(\"dep_delay\") before printing col_sym, is_symbol(col_sym), and as_string(col_sym). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-3-answer
+#| echo: true
+c(
+  is_syntactic_literal(60),
+  is_syntactic_literal("JFK"),
+  is_syntactic_literal(expr(dep_delay))
+)
+identical(expr(60), 60)
+
+col_sym <- sym("dep_delay")
+col_sym
+is_symbol(col_sym)
+as_string(col_sym)
+```
+
+###
+
+A constant is either `NULL` or a length-1 atomic vector like `60` or `"JFK"`, and constants are self-quoting because `expr(60)` is identical to `60`. A symbol represents the name of an object like `dep_delay` without quotes, testing `FALSE` in `is_syntactic_literal()` and converting cleanly between strings and symbols via `sym()` and `as_string()`.
+
+### Exercise 4
+
+A *call object* represents a captured function call and behaves like a list whose first element is the *function position*. Replace the code in that chunk to capture `call_ex <- expr(cor(flights$dep_delay, flights$arr_delay, u = "complete.obs"))`, inspect `typeof(call_ex)`, `is_call(call_ex)`, `call_ex[[1]]`, and `length(call_ex) - 1`, and expand its positional and abbreviated arguments with `call_match(call_ex, cor)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-4
+#| echo: false
+learnr2::question(
+  "A call object represents a captured function call and behaves like a list whose first element is the function position. Replace the code in that chunk to capture call_ex <- expr(cor(flights$dep_delay, flights$arr_delay, u = \"complete.obs\")), inspect typeof(call_ex), is_call(call_ex), call_ex[[1]], and length(call_ex) - 1, and expand its positional and abbreviated arguments with call_match(call_ex, cor). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-4-answer
+#| echo: true
+call_ex <- expr(cor(flights$dep_delay, flights$arr_delay, u = "complete.obs"))
+typeof(call_ex)
+is_call(call_ex)
+call_ex[[1]]
+length(call_ex) - 1
+call_match(call_ex, cor)
+```
+
+###
+
+`typeof()` reports `"language"` for call objects, while `is_call()` returns `TRUE` and `length(call_ex) - 1` counts the `3` arguments after the function symbol `cor` in `call_ex[[1]]`. Because R allows positional and partially named arguments, `call_match()` (which superseded `call_standardise()` in **rlang**) matches the call against `cor()` to supply the full names `x`, `y`, and `use = "complete.obs"`.
+
+### Exercise 5
+
+`call2()` constructs a call object from its components, taking the function to call first and its arguments after. Replace the code in that chunk to loop over `num_cols <- c("dep_delay", "arr_delay", "air_time", "distance")` with `map()`, building `call2("mean", call2("$", expr(flights), sym(col)), na.rm = TRUE)` for each column, and return a tibble with `column = num_cols`, `call_str = map_chr(calls, expr_text)`, and `mean_val = round(map_dbl(calls, eval), 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-5
+#| echo: false
+learnr2::question(
+  "call2() constructs a call object from its components, taking the function to call first and its arguments after. Replace the code in that chunk to loop over num_cols <- c(\"dep_delay\", \"arr_delay\", \"air_time\", \"distance\") with map(), building call2(\"mean\", call2(\"$\", expr(flights), sym(col)), na.rm = TRUE) for each column, and return a tibble with column = num_cols, call_str = map_chr(calls, expr_text), and mean_val = round(map_dbl(calls, eval), 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-5-answer
+#| echo: true
+num_cols <- c("dep_delay", "arr_delay", "air_time", "distance")
+calls <- map(num_cols, \(col) {
+  call2("mean", call2("$", expr(flights), sym(col)), na.rm = TRUE)
+})
+
+tibble(
+  column = num_cols,
+  call_str = map_chr(calls, expr_text),
+  mean_val = round(map_dbl(calls, eval), 2)
+)
+```
+
+###
+
+Even though `call2("$", expr(flights), sym(col))` builds the `$` extraction in prefix form, R prints and deparses infix calls in their natural `flights$dep_delay` syntax. Evaluating all four generated calls on `flights` gives mean departure delay `12.64` minutes, arrival delay `6.90` minutes, air time `150.69` minutes, and flight distance `1039.91` miles.
+
+### Exercise 6
+
+When R parses a string of code into an AST, its *grammar* resolves two infix ambiguities: *operator precedence* and *associativity*. Replace the code in that chunk to inspect `ast()` on `1 + 2 * 3`, `!x %in% y`, `1 + 2 + 3`, `2^2^3`, and `x <- y <- z`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-6
+#| echo: false
+learnr2::question(
+  "When R parses a string of code into an AST, its grammar resolves two infix ambiguities: operator precedence and associativity. Replace the code in that chunk to inspect ast() on 1 + 2 * 3, !x %in% y, 1 + 2 + 3, 2^2^3, and x <- y <- z. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-6-answer
+#| echo: true
+ast(1 + 2 * 3)
+ast(!x %in% y)
+ast(1 + 2 + 3)
+ast(2^2^3)
+ast(x <- y <- z)
+```
+
+###
+
+`*` binds tighter than `+`, while `!` has unusually low precedence in R so `!x %in% y` parses usefully as `!(x %in% y)`. Most operators like `+` (including layer addition in **[ggplot2](https://ggplot2.tidyverse.org/)**) are left-associative (`(1 + 2) + 3`), with two right-associative exceptions: exponentiation (`2^(2^3)`) and assignment (`x <- (y <- z)`).
+
+### Exercise 7
+
+Now check what R's precedence rules do to a filter intended to find 1-hour departure delays (`dep_delay >= 60`) at Queens' two airports (`JFK` and `LGA`), and how `parse_expr()`, `expr_text()`, and base `deparse()` convert between strings and expressions. Replace the code in that chunk to call `ast()` on `origin == "JFK" | origin == "LGA" & dep_delay >= 60` and `(origin == "JFK" | origin == "LGA") & dep_delay >= 60`, then parse `long_rule <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60 & arr_delay >= 60')` and print `c(deparse_len = length(deparse(long_rule)), expr_text_len = length(expr_text(long_rule)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-7
+#| echo: false
+learnr2::question(
+  "Now check what R's precedence rules do to a filter intended to find 1-hour departure delays (dep_delay >= 60) at Queens' two airports (JFK and LGA), and how parse_expr(), expr_text(), and base deparse() convert between strings and expressions. Replace the code in that chunk to call ast() on origin == \"JFK\" | origin == \"LGA\" & dep_delay >= 60 and (origin == \"JFK\" | origin == \"LGA\") & dep_delay >= 60, then parse long_rule <- parse_expr('(origin == \"JFK\" | origin == \"LGA\") & dep_delay >= 60 & arr_delay >= 60') and print c(deparse_len = length(deparse(long_rule)), expr_text_len = length(expr_text(long_rule))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-7-answer
+#| echo: true
+ast(origin == "JFK" | origin == "LGA" & dep_delay >= 60)
+ast((origin == "JFK" | origin == "LGA") & dep_delay >= 60)
+
+long_rule <- parse_expr(
+  '(origin == "JFK" | origin == "LGA") & dep_delay >= 60 & arr_delay >= 60'
+)
+c(
+  deparse_len = length(deparse(long_rule)),
+  expr_text_len = length(expr_text(long_rule))
+)
+```
+
+###
+
+Because `&` has higher precedence than `|`, omitting parentheses puts `|` at the root of the AST and attaches `dep_delay >= 60` only to `LGA`, whereas parentheses appear explicitly in the AST as a call to `(`. When deparsing `long_rule` back to text, base `deparse()` splits lines past 60 bytes into a character vector of length `2`, while `expr_text()` always returns a single string of length `1`.
+
+### Exercise 8
+
+Parse both filter strings with `parse_expr()` and evaluate them on `flights` to measure how many rows that missing `(` call changes across New York City's three airports. Replace the code in that chunk to set `rule_unparen <- parse_expr('origin == "JFK" | origin == "LGA" & dep_delay >= 60')` and `rule_paren <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60')`, evaluate `unparen = eval(rule_unparen)` and `paren = eval(rule_paren)` inside `mutate()` on `flights`, and summarize `flights = n()`, `unparen_matched = sum(unparen, na.rm = TRUE)`, `unparen_na = sum(is.na(unparen))`, `paren_matched = sum(paren, na.rm = TRUE)`, and `paren_na = sum(is.na(paren))` by `origin`, sorted by `origin`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-8
+#| echo: false
+learnr2::question(
+  "Parse both filter strings with parse_expr() and evaluate them on flights to measure how many rows that missing ( call changes across New York City's three airports. Replace the code in that chunk to set rule_unparen <- parse_expr('origin == \"JFK\" | origin == \"LGA\" & dep_delay >= 60') and rule_paren <- parse_expr('(origin == \"JFK\" | origin == \"LGA\") & dep_delay >= 60'), evaluate unparen = eval(rule_unparen) and paren = eval(rule_paren) inside mutate() on flights, and summarize flights = n(), unparen_matched = sum(unparen, na.rm = TRUE), unparen_na = sum(is.na(unparen)), paren_matched = sum(paren, na.rm = TRUE), and paren_na = sum(is.na(paren)) by origin, sorted by origin. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-8-answer
+#| echo: true
+rule_unparen <- parse_expr('origin == "JFK" | origin == "LGA" & dep_delay >= 60')
+rule_paren <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60')
+
+flights |>
+  mutate(
+    unparen = eval(rule_unparen),
+    paren = eval(rule_paren)
+  ) |>
+  summarize(
+    flights = n(),
+    unparen_matched = sum(unparen, na.rm = TRUE),
+    unparen_na = sum(is.na(unparen)),
+    paren_matched = sum(paren, na.rm = TRUE),
+    paren_na = sum(is.na(paren)),
+    .by = origin
+  ) |>
+  arrange(origin)
+```
+
+###
+
+At `JFK`, `origin == "JFK"` evaluates to `TRUE` on the left branch of `|`, and because `TRUE | NA` is `TRUE` in R, even `JFK`'s `1,863` cancelled flights match (`unparen_na` drops to `0`). All `111,279` `JFK` flights pass the filter instead of `8,541`, inflating the two-airport total more than sevenfold from `15,912` to `118,650`.
+
+### Exercise 9
+
+Check how that precedence bug distorts the daily schedule across scheduled departure hours `5` through `23`. Replace the code in that chunk to filter `flights` to `hour >= 5, hour <= 23`, summarize `flights = n()`, `jfk_share = round(mean(origin == "JFK"), 3)`, `pct_unparen = round(mean(eval(rule_unparen), na.rm = TRUE), 3)`, and `pct_paren = round(mean(eval(rule_paren), na.rm = TRUE), 3)` by `hour`, sort by `hour`, and print all 19 rows with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-9
+#| echo: false
+learnr2::question(
+  "Check how that precedence bug distorts the daily schedule across scheduled departure hours 5 through 23. Replace the code in that chunk to filter flights to hour >= 5, hour <= 23, summarize flights = n(), jfk_share = round(mean(origin == \"JFK\"), 3), pct_unparen = round(mean(eval(rule_unparen), na.rm = TRUE), 3), and pct_paren = round(mean(eval(rule_paren), na.rm = TRUE), 3) by hour, sort by hour, and print all 19 rows with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-9-answer
+#| echo: true
+rule_unparen <- parse_expr('origin == "JFK" | origin == "LGA" & dep_delay >= 60')
+rule_paren <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60')
+
+flights |>
+  filter(hour >= 5, hour <= 23) |>
+  summarize(
+    flights = n(),
+    jfk_share = round(mean(origin == "JFK"), 3),
+    pct_unparen = round(mean(eval(rule_unparen), na.rm = TRUE), 3),
+    pct_paren = round(mean(eval(rule_paren), na.rm = TRUE), 3),
+    .by = hour
+  ) |>
+  arrange(hour) |>
+  print(n = 19)
+```
+
+###
+
+With parentheses, severe `JFK` and `LGA` delays climb steadily through the day from `0.008` (`0.8%`) at hour `5` to `0.130` (`13.0%`) at hour `22`. Without parentheses, `pct_unparen` mirrors `jfk_share` between `21%` and `46%` all day before leaping to `0.914` (`91.4%`) at hour `22` and `0.978` (`97.8%`) at hour `23`, when `LGA` shuts down for the night and `JFK` flies `97.8%` of New York City's `1,061` late-night departures.
+
+### Exercise 10
+
+Reshape that unrounded hourly summary (`pct_unparen` and `pct_paren` for `hour` from `5` to `23`) with `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** and plot the matched share against `hour` as two lines of different colors using `geom_line()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: trees-calls-and-parsing-10
+#| echo: false
+learnr2::question(
+  "Reshape that unrounded hourly summary (pct_unparen and pct_paren for hour from 5 to 23) with pivot_longer() from tidyr and plot the matched share against hour as two lines of different colors using geom_line(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-10-answer
+#| echo: true
+#| fig-alt: "Line chart of the share of flights matched from hour 5 to hour 23 under two parsed filter expressions, pct_paren and pct_unparen. The pct_paren line rises smoothly from near 0.01 at hour 5 to 0.13 at hour 22, while pct_unparen fluctuates between 0.21 and 0.46 from hour 5 to hour 21 and jumps past 0.91 at hours 22 and 23."
+rule_unparen <- parse_expr('origin == "JFK" | origin == "LGA" & dep_delay >= 60')
+rule_paren <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60')
+
+flights |>
+  filter(hour >= 5, hour <= 23) |>
+  summarize(
+    pct_unparen = mean(eval(rule_unparen), na.rm = TRUE),
+    pct_paren = mean(eval(rule_paren), na.rm = TRUE),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(pct_unparen, pct_paren),
+    names_to = "rule",
+    values_to = "share"
+  ) |>
+  ggplot(aes(x = hour, y = share, color = rule)) +
+  geom_line()
+```
+
+###
+
+The two curves tell completely different operational stories from the exact same tokens. One missing pair of parentheses turns a gentle evening buildup of cascading delays into an apparent 10 p.m. meltdown driven purely by airport schedules.
+
+### Exercise 11
+
+Improve the plot. Add `geom_point()` on each hour, label x-axis breaks at `6`, `10`, `14`, `18`, and `22` as `"6 a.m."`, `"10 a.m."`, `"2 p.m."`, `"6 p.m."`, and `"10 p.m."`, format the y-axis as percentages with `label_percent()` from **scales**, label the two series `"Missing parentheses"` and `"With parentheses"`, and add `theme_minimal()`, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: trees-calls-and-parsing-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add geom_point() on each hour, label x-axis breaks at 6, 10, 14, 18, and 22 as \"6 a.m.\", \"10 a.m.\", \"2 p.m.\", \"6 p.m.\", and \"10 p.m.\", format the y-axis as percentages with label_percent() from scales, label the two series \"Missing parentheses\" and \"With parentheses\", and add theme_minimal(), a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: trees-calls-and-parsing-11-answer
+#| echo: true
+#| fig-alt: "Polished line and point chart comparing flights matched from 5 a.m. to 11 p.m. with and without parentheses around the airport OR condition. With parentheses, matched flights climb from 0.8% at 5 a.m. to 13.0% at 10 p.m. Missing parentheses selects 21% to 46% of flights all day and spikes to 91.4% at 10 p.m. and 97.8% at 11 p.m."
+rule_unparen <- parse_expr('origin == "JFK" | origin == "LGA" & dep_delay >= 60')
+rule_paren <- parse_expr('(origin == "JFK" | origin == "LGA") & dep_delay >= 60')
+
+flights |>
+  filter(hour >= 5, hour <= 23) |>
+  summarize(
+    pct_unparen = mean(eval(rule_unparen), na.rm = TRUE),
+    pct_paren = mean(eval(rule_paren), na.rm = TRUE),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(pct_unparen, pct_paren),
+    names_to = "rule",
+    values_to = "share"
+  ) |>
+  ggplot(aes(x = hour, y = share, color = rule)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(6, 10, 14, 18, 22),
+    labels = c("6 a.m.", "10 a.m.", "2 p.m.", "6 p.m.", "10 p.m.")
+  ) +
+  scale_y_continuous(labels = label_percent()) +
+  scale_color_discrete(
+    breaks = c("pct_unparen", "pct_paren"),
+    labels = c("Missing parentheses", "With parentheses")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Flights Matched by Delay Filter Across Departure Hours",
+    subtitle = "Because & binds tighter than |, omitting parentheses selects every JFK flight\nand spikes to 98% at 11 p.m. when LGA closes",
+    x = "Scheduled departure hour",
+    y = "Share of NYC flights matched",
+    color = NULL,
+    caption = "Source: nycflights13 package (336,776 flights, 2013)"
+  )
+```
+
+###
+
+R has over 30 infix operators divided into 18 precedence groups documented in `?Syntax`, and very few programmers have memorised the complete ordering. Whenever an expression mixes `&` and `|` or `!` and arithmetic, explicit parentheses put a `(` call in the AST where you can verify it with `ast()`.
+
+### Exercise 12
+
+Commit `analysis.qmd` and push, then in the bash Terminal run:
+
+```bash
+git log --oneline -3
+```
+
+CP/CR.
+
+```{r}
+#| label: trees-calls-and-parsing-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd and push, then in the bash Terminal run: git log --oneline -3 CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+a1b2c3d Plot operator precedence bug across NYC departure hours
+e4f5g6h Initial setup
+```
+
+###
+
+Recording a commit after finishing the first figure gives you a clean checkpoint before building recursive AST walkers in the second half of `analysis.qmd`.
+
+## Walking ASTs with recursive functions
+
+Recursive functions are a natural fit to tree-like data structures because a *base case* solves leaves directly (constants and symbols) while a *recursive case* combines results across child nodes (calls and pairlists). This topic builds `switch()`-driven AST walkers to detect logical abbreviations, assigned variables, and free symbols, then measures how R's native pipe `|>` reshapes multi-step pipelines compared with intermediate `<-` assignments.
+
+### Exercise 1
+
+Before writing an AST walker that handles `function()` definitions, inspect three specialised expression structures: *pairlists*, *missing arguments*, and *expression vectors*. Start a new chunk that captures `fn_expr <- expr(function(df, min_delay = 60) filter(df, dep_delay >= min_delay))`, extracts its formal arguments `formals_pl <- fn_expr[[2]]`, prints `typeof(formals_pl)`, `is_missing(formals_pl[[1]])`, and `is_missing(formals_pl[[2]])`, and prints `typeof(parse(text = "x <- 4; x * 10"))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-1
+#| echo: false
+learnr2::question(
+  "Before writing an AST walker that handles function() definitions, inspect three specialised expression structures: pairlists, missing arguments, and expression vectors. Start a new chunk that captures fn_expr <- expr(function(df, min_delay = 60) filter(df, dep_delay >= min_delay)), extracts its formal arguments formals_pl <- fn_expr[[2]], prints typeof(formals_pl), is_missing(formals_pl[[1]]), and is_missing(formals_pl[[2]]), and prints typeof(parse(text = \"x <- 4; x * 10\")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-1-answer
+#| echo: true
+fn_expr <- expr(function(df, min_delay = 60) filter(df, dep_delay >= min_delay))
+formals_pl <- fn_expr[[2]]
+typeof(formals_pl)
+c(is_missing(formals_pl[[1]]), is_missing(formals_pl[[2]]))
+typeof(parse(text = "x <- 4; x * 10"))
+```
+
+###
+
+Pairlists survive in R expressions as the formal argument list `fn_expr[[2]]` of a `function` call, where `df` has no default and stores the empty missing-argument symbol (`is_missing()` returns `TRUE` for `df` and `FALSE` for `min_delay = 60`). Base `parse()` and `expression()` return an `"expression"` vector, which behaves like an ordinary list of expressions.
+
+### Exercise 2
+
+Every AST walker in the chapter builds on two helpers: `expr_type()`, which classifies an object as `"constant"`, `"symbol"`, `"call"`, `"pairlist"`, or `typeof(x)`, and `switch_expr()`, which dispatches on `expr_type(x)` with `switch()`. Replace the code in that chunk to define `expr_type()` and `switch_expr()`, then test `expr_type()` on `expr(60)`, `expr(dep_delay)`, `expr(mean(x))`, and `expr(function(x) x)[[2]]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-2
+#| echo: false
+learnr2::question(
+  "Every AST walker in the chapter builds on two helpers: expr_type(), which classifies an object as \"constant\", \"symbol\", \"call\", \"pairlist\", or typeof(x), and switch_expr(), which dispatches on expr_type(x) with switch(). Replace the code in that chunk to define expr_type() and switch_expr(), then test expr_type() on expr(60), expr(dep_delay), expr(mean(x)), and expr(function(x) x)[[2]]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-2-answer
+#| echo: true
+expr_type <- function(x) {
+  if (is_syntactic_literal(x)) {
+    "constant"
+  } else if (is.symbol(x)) {
+    "symbol"
+  } else if (is.call(x)) {
+    "call"
+  } else if (is.pairlist(x)) {
+    "pairlist"
+  } else {
+    typeof(x)
+  }
+}
+
+switch_expr <- function(x, ...) {
+  switch(expr_type(x),
+    ...,
+    stop("Don't know how to handle type ", typeof(x), call. = FALSE)
+  )
+}
+
+c(
+  expr_type(expr(60)),
+  expr_type(expr(dep_delay)),
+  expr_type(expr(mean(x))),
+  expr_type(expr(function(x) x)[[2]])
+)
+```
+
+###
+
+`expr_type()` collapses all four scalar atomic types and `NULL` into `"constant"` while separating `"symbol"`, `"call"`, and `"pairlist"`. Wrapping `switch()` inside `switch_expr()` ensures any unhandled base type fails immediately with an informative error instead of silently returning `NULL`.
+
+### Exercise 3
+
+Delete the test `c(...)` call from the bottom of that helper chunk so it only defines `expr_type()` and `switch_expr()`. Then start a new chunk that writes `logical_abbr_rec()` and `logical_abbr()` (using `enexpr()` and `some()` from **[purrr](https://purrr.tidyverse.org/)**) to detect the unsafe logical abbreviations `T` and `F`, and tests `c(expr_type(expr(TRUE)), expr_type(expr(T)))` alongside `c(logical_abbr(mean(x, na.rm = TRUE)), logical_abbr(mean(x, na.rm = T)), logical_abbr(function(x, na.rm = F) x))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-3
+#| echo: false
+learnr2::question(
+  "Delete the test c(...) call from the bottom of that helper chunk so it only defines expr_type() and switch_expr(). Then start a new chunk that writes logical_abbr_rec() and logical_abbr() (using enexpr() and some() from purrr) to detect the unsafe logical abbreviations T and F, and tests c(expr_type(expr(TRUE)), expr_type(expr(T))) alongside c(logical_abbr(mean(x, na.rm = TRUE)), logical_abbr(mean(x, na.rm = T)), logical_abbr(function(x, na.rm = F) x)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-3-answer
+#| echo: true
+logical_abbr_rec <- function(x) {
+  switch_expr(x,
+    constant = FALSE,
+    symbol = as_string(x) %in% c("F", "T"),
+    call = ,
+    pairlist = some(as.list(x), logical_abbr_rec)
+  )
+}
+
+logical_abbr <- function(x) {
+  logical_abbr_rec(enexpr(x))
+}
+
+c(expr_type(expr(TRUE)), expr_type(expr(T)))
+c(
+  logical_abbr(mean(x, na.rm = TRUE)),
+  logical_abbr(mean(x, na.rm = T)),
+  logical_abbr(function(x, na.rm = F) x)
+)
+```
+
+###
+
+`TRUE` is parsed as a `"constant"` logical literal that cannot be rebound, whereas `T` and `F` are ordinary `"symbol"` names that any script can overwrite with `T <- 0`. Sharing the recursive branch across `call` and `pairlist` lets `some()` catch `na.rm = F` inside function formals (`TRUE`) as well as inside ordinary calls.
+
+### Exercise 4
+
+Next write the chapter's assignment walker `find_assign()`, using `map(.x, .f, ...) |> list_c(ptype = character())` for `flat_map_chr()` and recursing into `as.list(x)[-1]` inside `find_assign_call()` so nested `<-` calls are not cut short. Replace the code in that chunk with `flat_map_chr()`, `find_assign_call()`, `find_assign_rec()`, and `find_assign()`, then test `find_assign({ a <- 1; a <- 2; b <- a + 1 })` and `find_assign(a <- b <- c <- 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-4
+#| echo: false
+learnr2::question(
+  "Next write the chapter's assignment walker find_assign(), using map(.x, .f, ...) |> list_c(ptype = character()) for flat_map_chr() and recursing into as.list(x)[-1] inside find_assign_call() so nested <- calls are not cut short. Replace the code in that chunk with flat_map_chr(), find_assign_call(), find_assign_rec(), and find_assign(), then test find_assign({ a <- 1; a <- 2; b <- a + 1 }) and find_assign(a <- b <- c <- 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-4-answer
+#| echo: true
+flat_map_chr <- function(.x, .f, ...) {
+  map(.x, .f, ...) |> list_c(ptype = character())
+}
+
+find_assign_call <- function(x) {
+  if (is_call(x, "<-") && is_symbol(x[[2]])) {
+    lhs <- as_string(x[[2]])
+    children <- as.list(x)[-1]
+  } else {
+    lhs <- character()
+    children <- as.list(x)
+  }
+  c(lhs, flat_map_chr(children, find_assign_rec))
+}
+
+find_assign_rec <- function(x) {
+  switch_expr(x,
+    constant = ,
+    symbol = character(),
+    pairlist = flat_map_chr(as.list(x), find_assign_rec),
+    call = find_assign_call(x)
+  )
+}
+
+find_assign <- function(x) {
+  unique(find_assign_rec(enexpr(x)))
+}
+
+find_assign({
+  a <- 1
+  a <- 2
+  b <- a + 1
+})
+find_assign(a <- b <- c <- 1)
+```
+
+###
+
+Wrapping `unique()` at the outer `find_assign()` layer collapses repeated assignments to `"a"` into `c("a", "b")` without complicating the recursive helper. Continuing recursion over `as.list(x)[-1]` after matching `<-` walks the right-hand side of `a <- (b <- (c <- 1))` to recover all three symbols `c("a", "b", "c")`.
+
+### Exercise 5
+
+Extend that same pattern to extract *free variable symbols*: symbols read in argument positions (skipping empty `is_missing()` formals, the function position `x[[1]]`, and the target `x[[2]]` of `<-`) that are neither assigned via `<-` nor declared as formal parameters of `function()`. Replace the two `find_assign()` test calls at the bottom of that chunk with `find_syms_rec()`, `find_free_expr()`, and `find_free()`, and run `find_free()` on `function(df, cutoff = 60) { clean <- filter(df, !is.na(dep_delay)); filter(clean, dep_delay >= min_cutoff) }`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-5
+#| echo: false
+learnr2::question(
+  "Extend that same pattern to extract free variable symbols: symbols read in argument positions (skipping empty is_missing() formals, the function position x[[1]], and the target x[[2]] of <-) that are neither assigned via <- nor declared as formal parameters of function(). Replace the two find_assign() test calls at the bottom of that chunk with find_syms_rec(), find_free_expr(), and find_free(), and run find_free() on function(df, cutoff = 60) { clean <- filter(df, !is.na(dep_delay)); filter(clean, dep_delay >= min_cutoff) }. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-5-answer
+#| echo: true
+find_syms_rec <- function(x) {
+  switch_expr(x,
+    constant = character(),
+    symbol = if (is_missing(x)) character() else as_string(x),
+    pairlist = flat_map_chr(as.list(x), find_syms_rec),
+    call = {
+      children <- if (is_call(x, "<-") && is_symbol(x[[2]])) {
+        as.list(x)[-c(1, 2)]
+      } else {
+        as.list(x)[-1]
+      }
+      flat_map_chr(children, find_syms_rec)
+    }
+  )
+}
+
+find_free_expr <- function(e) {
+  bound <- find_assign_rec(e)
+  if (is_call(e, "function")) {
+    bound <- c(bound, names(e[[2]]))
+  }
+  setdiff(unique(find_syms_rec(e)), bound)
+}
+
+find_free <- function(x) {
+  find_free_expr(enexpr(x))
+}
+
+find_free(function(df, cutoff = 60) {
+  clean <- filter(df, !is.na(dep_delay))
+  filter(clean, dep_delay >= min_cutoff)
+})
+```
+
+###
+
+Like `findGlobals()` in **[codetools](https://cran.r-project.org/package=codetools)**, `find_free()` strips away local assignments (`clean`) and formal parameters (`df` and `cutoff`) to expose external dependencies. The output `c("dep_delay", "min_cutoff")` immediately flags `min_cutoff` as an undeclared variable typo alongside the unquoted column symbol `dep_delay`.
+
+### Exercise 6
+
+Delete the `find_free(...)` test call from the bottom of that chunk so it only defines the walker functions. Then start a new chunk that calls `ast()` on a three-verb **[dplyr](https://dplyr.tidyverse.org/)** native pipe: `flights |> filter(!is.na(dep_delay)) |> mutate(mph = distance / air_time * 60) |> summarize(mean_mph = mean(mph), .by = carrier)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-6
+#| echo: false
+learnr2::question(
+  "Delete the find_free(...) test call from the bottom of that chunk so it only defines the walker functions. Then start a new chunk that calls ast() on a three-verb dplyr native pipe: flights |> filter(!is.na(dep_delay)) |> mutate(mph = distance / air_time * 60) |> summarize(mean_mph = mean(mph), .by = carrier). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-6-answer
+#| echo: true
+ast(
+  flights |>
+    filter(!is.na(dep_delay)) |>
+    mutate(mph = distance / air_time * 60) |>
+    summarize(mean_mph = mean(mph), .by = carrier)
+)
+```
+
+###
+
+Not a single `|>` symbol appears in the AST. R's parser transforms `x |> f(y)` at parse time into the ordinary call `f(x, y)`, nesting `filter()` inside the first argument of `mutate()` and `mutate()` inside `summarize()`.
+
+### Exercise 7
+
+Now compare an 8-step `flights` pipeline parsed in `|>` form against the exact same 8 steps written with intermediate `s1 <- ...` assignments inside `{ }`. Replace the code in that chunk to define `pipe_steps` (the 8 step strings below), `make_pipe_expr(k)`, and `make_assign_expr(k)` using `parse_expr()`, then verify `identical(eval(make_pipe_expr(8)), eval(make_assign_expr(8)))`, print `eval(make_pipe_expr(8))`, and compare `c(pipe_assigned = length(find_assign_rec(make_pipe_expr(8))), assign_assigned = length(find_assign_rec(make_assign_expr(8))))` and `identical(find_free_expr(make_pipe_expr(8)), find_free_expr(make_assign_expr(8)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-7
+#| echo: false
+learnr2::question(
+  "Now compare an 8-step flights pipeline parsed in |> form against the exact same 8 steps written with intermediate s1 <- ... assignments inside { }. Replace the code in that chunk to define pipe_steps, make_pipe_expr(k), and make_assign_expr(k) using parse_expr(), then verify identical(eval(make_pipe_expr(8)), eval(make_assign_expr(8))), print eval(make_pipe_expr(8)), and compare c(pipe_assigned = length(find_assign_rec(make_pipe_expr(8))), assign_assigned = length(find_assign_rec(make_assign_expr(8)))) and identical(find_free_expr(make_pipe_expr(8)), find_free_expr(make_assign_expr(8))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-7-answer
+#| echo: true
+pipe_steps <- c(
+  "filter(!is.na(dep_delay))",
+  "filter(month <= 6)",
+  "mutate(gain = dep_delay - arr_delay)",
+  "mutate(mph = distance / air_time * 60)",
+  "select(carrier, origin, gain, mph)",
+  "summarize(mean_gain = mean(gain), mean_mph = mean(mph), .by = carrier)",
+  "filter(mean_mph > 400)",
+  "arrange(desc(mean_gain))"
+)
+
+make_pipe_expr <- function(k) {
+  c("flights", pipe_steps[1:k]) |>
+    str_c(collapse = " |> ") |>
+    parse_expr()
+}
+
+make_assign_expr <- function(k) {
+  inputs <- c("flights", str_c("s", seq_len(k - 1)))
+  lines <- str_c(
+    "s", seq_len(k), " <- ",
+    str_replace(pipe_steps[1:k], "\\(", str_c("(", inputs, ", "))
+  )
+  str_c("{\n  ", str_c(lines, collapse = "\n  "), "\n}") |>
+    parse_expr()
+}
+
+identical(eval(make_pipe_expr(8)), eval(make_assign_expr(8)))
+eval(make_pipe_expr(8))
+c(
+  pipe_assigned = length(find_assign_rec(make_pipe_expr(8))),
+  assign_assigned = length(find_assign_rec(make_assign_expr(8)))
+)
+identical(
+  find_free_expr(make_pipe_expr(8)),
+  find_free_expr(make_assign_expr(8))
+)
+```
+
+###
+
+Both 8-step expressions evaluate on `flights` to the same two carriers averaging over 400 mph in the first half of 2013 (`HA` at `478` mph gaining `20.7` minutes in flight, and `F9` at `422` mph losing `1.24` minutes) and share the exact same free symbol set. Yet the assignment block creates `8` temporary variables (`s1` through `s8`) in the environment where the native pipe creates `0`.
+
+### Exercise 8
+
+Write two recursive tree-measurement functions with `switch_expr()`, `ast_depth()` (returning `0L` on leaves and `1L + max(...)` on calls) and `ast_nodes()` (returning `1L` on leaves and `sum(...)` across children), to measure how call depth and total AST size scale from `1` to `8` steps. Replace the test calls at the bottom of that chunk with `ast_depth()`, `ast_nodes()`, and a tibble for `steps = 1:8` with `pipe_depth`, `assign_depth`, `pipe_nodes`, `assign_nodes`, and `extra_nodes = assign_nodes - pipe_nodes`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-8
+#| echo: false
+learnr2::question(
+  "Write two recursive tree-measurement functions with switch_expr(), ast_depth() (returning 0L on leaves and 1L + max(...) on calls) and ast_nodes() (returning 1L on leaves and sum(...) across children), to measure how call depth and total AST size scale from 1 to 8 steps. Replace the test calls at the bottom of that chunk with ast_depth(), ast_nodes(), and a tibble for steps = 1:8 with pipe_depth, assign_depth, pipe_nodes, assign_nodes, and extra_nodes = assign_nodes - pipe_nodes. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-8-answer
+#| echo: true
+ast_depth <- function(x) {
+  switch_expr(x,
+    constant = 0L,
+    symbol = 0L,
+    pairlist = {
+      ch <- as.list(x)
+      if (length(ch) == 0L) 0L else max(map_int(ch, ast_depth))
+    },
+    call = 1L + max(map_int(as.list(x), ast_depth))
+  )
+}
+
+ast_nodes <- function(x) {
+  switch_expr(x,
+    constant = 1L,
+    symbol = 1L,
+    pairlist = sum(map_int(as.list(x), ast_nodes)),
+    call = sum(map_int(as.list(x), ast_nodes))
+  )
+}
+
+tibble(steps = 1:8) |>
+  mutate(
+    pipe_depth = map_int(steps, \(k) ast_depth(make_pipe_expr(k))),
+    assign_depth = map_int(steps, \(k) ast_depth(make_assign_expr(k))),
+    pipe_nodes = map_int(steps, \(k) ast_nodes(make_pipe_expr(k))),
+    assign_nodes = map_int(steps, \(k) ast_nodes(make_assign_expr(k))),
+    extra_nodes = assign_nodes - pipe_nodes
+  )
+```
+
+###
+
+Across 1 to 8 steps, `pipe_depth` climbs by 1 per verb from `3` to `10` (`steps + 2`), while `assign_depth` stays flat at `5` because `{` places every `s_k <- ...` call side by side at the same level. In exchange, every assignment step adds `3` extra AST nodes (`<-`, target `s_k`, and input `s_{k-1}`), so `extra_nodes` equals `3 * steps` (`24` extra nodes at 8 steps, growing the AST by `65%` from `37` to `61` nodes).
+
+### Exercise 9
+
+Reshape that `steps = 1:8` scaling table with `pivot_longer()` into `metric` (`"Call depth"` and `"Total AST nodes"`) and `style` (`"Native pipe"` and `"Intermediate assignments"`), and plot `count` against `steps` colored by `style` with `geom_line()` and `facet_wrap(~ metric, scales = "free_y")`. Keep `pipe_steps`, `make_pipe_expr()`, `make_assign_expr()`, `ast_depth()`, and `ast_nodes()` in the chunk above the plot pipeline. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-9
+#| echo: false
+learnr2::question(
+  "Reshape that steps = 1:8 scaling table with pivot_longer() into metric (\"Call depth\" and \"Total AST nodes\") and style (\"Native pipe\" and \"Intermediate assignments\"), and plot count against steps colored by style with geom_line() and facet_wrap(~ metric, scales = \"free_y\"). Keep pipe_steps, make_pipe_expr(), make_assign_expr(), ast_depth(), and ast_nodes() in the chunk above the plot pipeline. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-9-answer
+#| echo: true
+#| fig-alt: "Two-panel line chart across 1 to 8 transformation steps comparing Native pipe and Intermediate assignments. In the Call depth panel, Native pipe rises linearly from 3 to 10 while Intermediate assignments stays flat at 5. In the Total AST nodes panel, Intermediate assignments sits steadily higher than Native pipe, reaching 61 versus 37 nodes at step 8."
+tibble(steps = 1:8) |>
+  mutate(
+    `Call depth_Native pipe` = map_int(
+      steps, \(k) ast_depth(make_pipe_expr(k))
+    ),
+    `Call depth_Intermediate assignments` = map_int(
+      steps, \(k) ast_depth(make_assign_expr(k))
+    ),
+    `Total AST nodes_Native pipe` = map_int(
+      steps, \(k) ast_nodes(make_pipe_expr(k))
+    ),
+    `Total AST nodes_Intermediate assignments` = map_int(
+      steps, \(k) ast_nodes(make_assign_expr(k))
+    )
+  ) |>
+  pivot_longer(
+    -steps,
+    names_to = c("metric", "style"),
+    names_sep = "_",
+    values_to = "count"
+  ) |>
+  ggplot(aes(x = steps, y = count, color = style)) +
+  geom_line() +
+  facet_wrap(~ metric, scales = "free_y")
+```
+
+###
+
+Splitting `metric` and `style` on `"_"` inside `pivot_longer()` lays out the structural trade-off side by side: native pipes grow vertically in call depth, whereas intermediate assignments stay shallow at the cost of a wider, heavier syntax tree. Notice that **ggplot2**'s default y-axes start near `3` and `5` rather than `0`, exaggerating the visual gap at step `1`.
+
+### Exercise 10
+
+Improve the plot. Add `geom_point()` at each step, set integer breaks `1:8` on the x-axis, anchor both y-axes at `0` with `scale_y_continuous(limits = c(0, NA))`, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: walking-asts-with-recursive-functions-10
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add geom_point() at each step, set integer breaks 1:8 on the x-axis, anchor both y-axes at 0 with scale_y_continuous(limits = c(0, NA)), and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: walking-asts-with-recursive-functions-10-answer
+#| echo: true
+#| fig-alt: "Polished two-panel line and point chart anchored at 0 comparing AST Call Depth and Total AST Nodes across 1 to 8 pipeline steps for Native pipe versus Intermediate assignments. Call depth climbs linearly from 3 to 10 for Native pipe while staying flat at 5 for Intermediate assignments, whereas Total AST nodes climbs to 61 for Intermediate assignments versus 37 for Native pipe."
+tibble(steps = 1:8) |>
+  mutate(
+    `Call depth_Native pipe` = map_int(
+      steps, \(k) ast_depth(make_pipe_expr(k))
+    ),
+    `Call depth_Intermediate assignments` = map_int(
+      steps, \(k) ast_depth(make_assign_expr(k))
+    ),
+    `Total AST nodes_Native pipe` = map_int(
+      steps, \(k) ast_nodes(make_pipe_expr(k))
+    ),
+    `Total AST nodes_Intermediate assignments` = map_int(
+      steps, \(k) ast_nodes(make_assign_expr(k))
+    )
+  ) |>
+  pivot_longer(
+    -steps,
+    names_to = c("metric", "style"),
+    names_sep = "_",
+    values_to = "count"
+  ) |>
+  ggplot(aes(x = steps, y = count, color = style)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  facet_wrap(~ metric, scales = "free_y") +
+  scale_x_continuous(breaks = 1:8) +
+  scale_y_continuous(limits = c(0, NA)) +
+  theme_minimal() +
+  labs(
+    title = "AST Call Depth and Node Count Across Pipeline Length",
+    subtitle = "Native pipes add 1 call level per step, while intermediate assignments cap depth at 5\nbut add 3 extra AST nodes and 1 temporary variable per step",
+    x = "Number of transformation steps",
+    y = "AST count",
+    color = "Code style",
+    caption = "Source: R parser ASTs of an 8-step nycflights13 pipeline, measured with recursive switch_expr() walkers"
+  )
+```
+
+###
+
+Anchoring both panels at `0` shows the true linear slopes: `+1` call level per step for `|>` versus `+3` extra AST nodes and `+1` environment binding per step for `<-`. Because `|>` is resolved purely by R's parser into nested calls, one unbroken pipe expresses the entire data flow in `37` AST nodes instead of `61` without leaving disposable names behind.
+
+## Summary
+
+This tutorial covered [Chapter 18: Expressions](https://adv-r.hadley.nz/expressions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how **rlang** and **lobstr** capture, inspect, construct, and parse R code as abstract syntax trees, and how recursive functions walk those trees to detect free variables and measure pipeline structure.
+
+For reference pages on defusing, constructing, and standardising R calls, read the **rlang** topic guide on [defusing R expressions](https://rlang.r-lib.org/reference/topic-defuse.html). For the C-level specification of language objects, pairlists, and parsing rules in R itself, see the [Computing on the language](https://cran.r-project.org/doc/manuals/r-release/R-lang.html#Computing-on-the-language) chapter of the official *R Language Definition* manual.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/expressions/blob/main/analysis.qmd
+```
+
+###
+
+Mastering constants, symbols, and call objects prepares you for the next two chapters of *Advanced R*: *Quasiquotation*, which splices values and expressions into templates without clunky `call2()` nesting, and *Evaluation*, which runs captured expressions inside data masks like `flights`.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/expressions/
+```
+
+###
+
+Whenever you find yourself pasting code together as strings and calling `parse_expr()`, step back and ask whether `sym()`, `call2()`, or quasiquotation can build the AST directly without risking operator-precedence surprises.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "expressions")
+```

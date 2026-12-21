@@ -1,0 +1,1411 @@
+---
+title: "Function Factories"
+subtitle: "Manufactured environments, adaptive histogram binwidths for diamond prices, and Poisson maximum-likelihood flight schedules across New York City airports."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 10
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(rlang)
+library(scales)
+library(lobstr)
+library(bench)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 10: Function factories](https://adv-r.hadley.nz/function-factories.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how function factories capture execution environments to manufacture custom functions, how **[scales](https://scales.r-lib.org/)** and **[ggplot2](https://ggplot2.tidyverse.org/)** use graphical factories for axis labels and adaptive histogram binwidths, and how statistical factories streamline Box-Cox transformations, bootstrap resampling, and maximum likelihood estimation.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `function-factories`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Function Factories"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named function-factories. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Function Factories\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+A function factory is a function that makes functions. Generally, function factories do not reduce overall code complexity, but instead partition complexity into more easily digested chunks.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[rlang](https://rlang.r-lib.org/)**, **scales**, **[lobstr](https://lobstr.r-lib.org/)**, and **[bench](https://bench.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, rlang, scales, lobstr, and bench, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(rlang)
+library(scales)
+library(lobstr)
+library(bench)
+```
+
+###
+
+Function factories only need base R because first-class functions, lexical scoping, and execution environments are built into the language. Together with **rlang**, **lobstr**, and **bench**, we can inspect manufactured environments, measure captured memory, and apply graphical and statistical factories to **ggplot2** and **nycflights13** datasets.
+
+## Factory fundamentals and graphical factories
+
+The enclosing environment of a manufactured function is an execution environment of the function factory. This topic tests how those environments store arguments, state, and temporary objects, then builds adaptive histogram binwidth factories that uncover an empty price band in `diamonds`.
+
+### Exercise 1
+
+Start a new chunk that defines `power1 <- function(exp) { function(x) { x ^ exp } }` and manufactures `square <- power1(2)` and `cube <- power1(3)`. Evaluate `c(square = square(3), cube = cube(3))`, inspect their environments with `env_print(square)` and `identical(fn_env(square), fn_env(cube))`, and extract `c(square_exp = fn_env(square)$exp, cube_exp = fn_env(cube)$exp)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines power1 <- function(exp) { function(x) { x ^ exp } } and manufactures square <- power1(2) and cube <- power1(3). Evaluate c(square = square(3), cube = cube(3)), inspect their environments with env_print(square) and identical(fn_env(square), fn_env(cube)), and extract c(square_exp = fn_env(square)$exp, cube_exp = fn_env(cube)$exp). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-1-answer
+#| echo: true
+power1 <- function(exp) {
+  function(x) {
+    x ^ exp
+  }
+}
+
+square <- power1(2)
+cube <- power1(3)
+
+c(square = square(3), cube = cube(3))
+env_print(square)
+identical(fn_env(square), fn_env(cube))
+c(square_exp = fn_env(square)$exp, cube_exp = fn_env(cube)$exp)
+```
+
+###
+
+Simply printing manufactured functions is not revealing because their bodies are identical, so the contents of the enclosing environment are what make them behave differently. Here `square()` and `cube()` enclose two separate execution environments (`FALSE`) that bind `exp` to `2` and `3`, returning `9` and `27` at `x = 3`.
+
+### Exercise 2
+
+Replace the code in that chunk to expose the lazy-evaluation bug in `power1()` and fix it with `force()`. Set `x <- 2`, create `square_lazy <- power1(x)`, overwrite `x <- 3`, and then define `power2()` with `force(exp)` before `function(x) { x ^ exp }`. Set `x <- 2`, create `square_safe <- power2(x)`, overwrite `x <- 3`, and print `c(lazy = square_lazy(2), forced = square_safe(2))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to expose the lazy-evaluation bug in power1() and fix it with force(). Set x <- 2, create square_lazy <- power1(x), overwrite x <- 3, and then define power2() with force(exp) before function(x) { x ^ exp }. Set x <- 2, create square_safe <- power2(x), overwrite x <- 3, and print c(lazy = square_lazy(2), forced = square_safe(2)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-2-answer
+#| echo: true
+power1 <- function(exp) {
+  function(x) {
+    x ^ exp
+  }
+}
+
+power2 <- function(exp) {
+  force(exp)
+  function(x) {
+    x ^ exp
+  }
+}
+
+x <- 2
+square_lazy <- power1(x)
+x <- 3
+
+x_val <- 2
+square_safe <- power2(x_val)
+x_val <- 3
+
+c(lazy = square_lazy(2), forced = square_safe(2))
+```
+
+###
+
+In `power1()`, `exp` is evaluated lazily only when `square_lazy()` runs, after `x` has changed to `3`, returning `8` instead of `4`. Whenever you create a function factory, make sure every argument is evaluated with `force()` if the argument is only used inside the manufactured function.
+
+### Exercise 3
+
+Replace the code in that chunk to build a stateful counter factory `new_counter()` that initializes `i <- 0` and returns `function() { i <<- i + 1; i }`. Manufacture `counter_one <- new_counter()` and `counter_two <- new_counter()`, and evaluate `c(one_first = counter_one(), one_second = counter_one(), two_first = counter_two())`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build a stateful counter factory new_counter() that initializes i <- 0 and returns function() { i <<- i + 1; i }. Manufacture counter_one <- new_counter() and counter_two <- new_counter(), and evaluate c(one_first = counter_one(), one_second = counter_one(), two_first = counter_two()). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-3-answer
+#| echo: true
+new_counter <- function() {
+  i <- 0
+
+  function() {
+    i <<- i + 1
+    i
+  }
+}
+
+counter_one <- new_counter()
+counter_two <- new_counter()
+
+c(
+  one_first = counter_one(),
+  one_second = counter_one(),
+  two_first = counter_two()
+)
+```
+
+###
+
+The usual assignment operator `<-` always creates a binding in the current environment, whereas the super assignment operator `<<-` rebinds an existing name found in a parent environment. Because manufactured functions have independent enclosing environments, `counter_one()` advances from `1` to `2` while `counter_two()` starts at `1` (though once a function manages multiple variables, **[R6](https://r6.r-lib.org/)** is a better fit).
+
+### Exercise 4
+
+Replace the code in that chunk to measure how temporary objects stay trapped inside a factory's environment unless removed with `rm()`. Define `f1(n)` (`x <- runif(n)`, `m <- mean(x)`, returning `function() m`) and `f2(n)` (adding `rm(x)` before `function() m`), call each on `1e6` after `set.seed(1)`, and build a tibble reporting `factory`, `bytes = as.numeric(obj_size(...))`, and `same_mean = g1() == g2()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to measure how temporary objects stay trapped inside a factory's environment unless removed with rm(). Define f1(n) (x <- runif(n), m <- mean(x), returning function() m) and f2(n) (adding rm(x) before function() m), call each on 1e6 after set.seed(1), and build a tibble reporting factory, bytes = as.numeric(obj_size(...)), and same_mean = g1() == g2(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-4-answer
+#| echo: true
+f1 <- function(n) {
+  x <- runif(n)
+  m <- mean(x)
+  function() m
+}
+
+f2 <- function(n) {
+  x <- runif(n)
+  m <- mean(x)
+  rm(x)
+  function() m
+}
+
+set.seed(1)
+g1 <- f1(1e6)
+
+set.seed(1)
+g2 <- f2(1e6)
+
+tibble(
+  factory = c("without_rm", "with_rm"),
+  bytes = c(as.numeric(obj_size(g1)), as.numeric(obj_size(g2))),
+  same_mean = g1() == g2()
+)
+```
+
+###
+
+Manufactured functions hold on to the execution environment, preventing the garbage collector from freeing large temporary vectors unless you explicitly unbind them with `rm()`. Dropping `x` removes the 8-megabyte random vector (`8,000,944` bytes down to under a kilobyte) while preserving the exact same scalar mean (`TRUE`).
+
+### Exercise 5
+
+Replace the code in that chunk to print `diamonds` from **ggplot2** and test two label factories from **scales** on `key_prices <- c(min(diamonds$price), median(diamonds$price), max(diamonds$price))`: `label_dollar()(key_prices)` and `label_number(scale = 1e-3, accuracy = 0.1, suffix = "K")(key_prices)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to print diamonds from ggplot2 and test two label factories from scales on key_prices <- c(min(diamonds$price), median(diamonds$price), max(diamonds$price)): label_dollar()(key_prices) and label_number(scale = 1e-3, accuracy = 0.1, suffix = \"K\")(key_prices). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-5-answer
+#| echo: true
+diamonds
+
+key_prices <- c(min(diamonds$price), median(diamonds$price), max(diamonds$price))
+label_dollar()(key_prices)
+label_number(scale = 1e-3, accuracy = 0.1, suffix = "K")(key_prices)
+```
+
+###
+
+The formatter functions in **scales** return a manufactured function so **ggplot2** scales can accept them directly in their `labels` argument and evaluate them on automatically chosen breaks. Across all `53,940` diamonds, `label_dollar()()` formats the minimum, median, and maximum prices as `"$326"`, `"$2,401"`, and `"$18,823"`, while `label_number()()` rescales them to `"0.3K"`, `"2.4K"`, and `"18.8K"`.
+
+### Exercise 6
+
+Replace the code in that chunk to inspect how `ggsave()` uses an internal device factory to standardize graphics devices. Write `plot_dev <- function(ext, dpi = 96)` with `force(dpi)` and `switch(ext, pdf = function(filename, ...) grDevices::pdf(file = filename, ...), png = function(...) grDevices::png(..., res = dpi, units = "in"), stop("Unknown graphics extension: ", ext, call. = FALSE))`, then inspect `fn_fmls_names(plot_dev("pdf"))` and `fn_env(plot_dev("png", dpi = 300))$dpi`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect how ggsave() uses an internal device factory to standardize graphics devices. Write plot_dev <- function(ext, dpi = 96) with force(dpi) and switch(ext, pdf = function(filename, ...) grDevices::pdf(file = filename, ...), png = function(...) grDevices::png(..., res = dpi, units = \"in\"), stop(\"Unknown graphics extension: \", ext, call. = FALSE)), then inspect fn_fmls_names(plot_dev(\"pdf\")) and fn_env(plot_dev(\"png\", dpi = 300))$dpi. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-6-answer
+#| echo: true
+plot_dev <- function(ext, dpi = 96) {
+  force(dpi)
+
+  switch(ext,
+    pdf = function(filename, ...) grDevices::pdf(file = filename, ...),
+    png = function(...) grDevices::png(..., res = dpi, units = "in"),
+    stop("Unknown graphics extension: ", ext, call. = FALSE)
+  )
+}
+
+fn_fmls_names(plot_dev("pdf"))
+fn_env(plot_dev("png", dpi = 300))$dpi
+```
+
+###
+
+Base R's graphics devices have minor inconsistencies—some name their first argument `file` instead of `filename`, and raster devices default to pixels while vector devices use inches. A `switch()` factory papers over both quirks by manufacturing a uniform wrapper with `units = "in"` and `dpi = 300` locked into its enclosing environment.
+
+### Exercise 7
+
+Replace the code in that chunk to group `diamonds` into four ordered `carat_tier` bands (`"Under 0.5 ct"` for `carat < 0.5`, `"0.5 to 0.99 ct"` for `carat < 1.0`, `"1.0 to 1.49 ct"` for `carat < 1.5`, and `"1.5 ct and up"` otherwise) and summarize `stones = n()`, `min_price = min(price)`, `max_price = max(price)`, `iqr_price = IQR(price)`, and `bins_at_500 = ceiling((max(price) - min(price)) / 500)` by `carat_tier`, sorted by `carat_tier`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to group diamonds into four ordered carat_tier bands (\"Under 0.5 ct\" for carat < 0.5, \"0.5 to 0.99 ct\" for carat < 1.0, \"1.0 to 1.49 ct\" for carat < 1.5, and \"1.5 ct and up\" otherwise) and summarize stones = n(), min_price = min(price), max_price = max(price), iqr_price = IQR(price), and bins_at_500 = ceiling((max(price) - min(price)) / 500) by carat_tier, sorted by carat_tier. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-7-answer
+#| echo: true
+diamonds |>
+  mutate(
+    carat_tier = case_when(
+      carat < 0.5 ~ "Under 0.5 ct",
+      carat < 1.0 ~ "0.5 to 0.99 ct",
+      carat < 1.5 ~ "1.0 to 1.49 ct",
+      TRUE ~ "1.5 ct and up"
+    ) |>
+      factor(levels = c(
+        "Under 0.5 ct",
+        "0.5 to 0.99 ct",
+        "1.0 to 1.49 ct",
+        "1.5 ct and up"
+      ))
+  ) |>
+  summarize(
+    stones = n(),
+    min_price = min(price),
+    max_price = max(price),
+    iqr_price = IQR(price),
+    bins_at_500 = ceiling((max(price) - min(price)) / 500),
+    .by = carat_tier
+  ) |>
+  arrange(carat_tier)
+```
+
+###
+
+Variability changes dramatically across weight classes: `iqr_price` grows nearly 17-fold from `\$335` under 0.5 carats to `\$5,570` at 1.5 carats and up. A fixed `binwidth = 500` gives 1.0-to-1.49-carat stones `35` bins while crushing all `17,674` stones under 0.5 carats (`\$326` to `\$2,677`) into just `5` coarse bars.
+
+### Exercise 8
+
+Update that chunk to define the chapter's `base_bins(type)` factory wrapping `nclass.Sturges`, `nclass.scott`, and `nclass.FD` (`function(x) (max(x) - min(x)) / fun(x)`), instantiate `fd_bins <- base_bins("FD")` and `sturges_bins <- base_bins("Sturges")`, and summarize `stones = n()`, `fd_width = round(fd_bins(price), 1)`, and `sturges_width = round(sturges_bins(price), 1)` by `carat_tier`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-8
+#| echo: false
+learnr2::question(
+  "Update that chunk to define the chapter's base_bins(type) factory wrapping nclass.Sturges, nclass.scott, and nclass.FD (function(x) (max(x) - min(x)) / fun(x)), instantiate fd_bins <- base_bins(\"FD\") and sturges_bins <- base_bins(\"Sturges\"), and summarize stones = n(), fd_width = round(fd_bins(price), 1), and sturges_width = round(sturges_bins(price), 1) by carat_tier. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-8-answer
+#| echo: true
+base_bins <- function(type) {
+  fun <- switch(type,
+    Sturges = nclass.Sturges,
+    scott = nclass.scott,
+    FD = nclass.FD,
+    stop("Unknown type", call. = FALSE)
+  )
+
+  function(x) {
+    (max(x) - min(x)) / fun(x)
+  }
+}
+
+fd_bins <- base_bins("FD")
+sturges_bins <- base_bins("Sturges")
+
+diamonds |>
+  mutate(
+    carat_tier = case_when(
+      carat < 0.5 ~ "Under 0.5 ct",
+      carat < 1.0 ~ "0.5 to 0.99 ct",
+      carat < 1.5 ~ "1.0 to 1.49 ct",
+      TRUE ~ "1.5 ct and up"
+    ) |>
+      factor(levels = c(
+        "Under 0.5 ct",
+        "0.5 to 0.99 ct",
+        "1.0 to 1.49 ct",
+        "1.5 ct and up"
+      ))
+  ) |>
+  summarize(
+    stones = n(),
+    fd_width = round(fd_bins(price), 1),
+    sturges_width = round(sturges_bins(price), 1),
+    .by = carat_tier
+  ) |>
+  arrange(carat_tier)
+```
+
+###
+
+Wrapping base R's class-count rules inside `base_bins()` turns a rule name like `"FD"` into a unary function `function(x)` ready for `geom_histogram()`. Freedman-Diaconis (`fd_width`) scales the binwidth 23-fold across tiers, from `\$25.6` under 0.5 carats up to `\$587.4` for stones of 1.5 carats and up.
+
+### Exercise 9
+
+Replace the code in that chunk to verify how many times `geom_histogram()` calls a `binwidth` function across facets. Combine `new_counter()` and `base_bins("FD")` into `calls <- new_counter()` and `counting_fd <- function(x) { calls(); base_bins("FD")(x) }`, run `invisible(ggplot_build(...))` on a four-facet histogram of `price` by `carat_tier` (`scales = "free"`), and report `calls() - 1`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to verify how many times geom_histogram() calls a binwidth function across facets. Combine new_counter() and base_bins(\"FD\") into calls <- new_counter() and counting_fd <- function(x) { calls(); base_bins(\"FD\")(x) }, run invisible(ggplot_build(...)) on a four-facet histogram of price by carat_tier (scales = \"free\"), and report calls() - 1. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-9-answer
+#| echo: true
+new_counter <- function() {
+  i <- 0
+  function() {
+    i <<- i + 1
+    i
+  }
+}
+
+base_bins <- function(type) {
+  fun <- switch(type,
+    Sturges = nclass.Sturges,
+    scott = nclass.scott,
+    FD = nclass.FD,
+    stop("Unknown type", call. = FALSE)
+  )
+  function(x) {
+    (max(x) - min(x)) / fun(x)
+  }
+}
+
+calls <- new_counter()
+counting_fd <- function(x) {
+  calls()
+  base_bins("FD")(x)
+}
+
+p_check <- diamonds |>
+  mutate(
+    carat_tier = case_when(
+      carat < 0.5 ~ "Under 0.5 ct",
+      carat < 1.0 ~ "0.5 to 0.99 ct",
+      carat < 1.5 ~ "1.0 to 1.49 ct",
+      TRUE ~ "1.5 ct and up"
+    )
+  ) |>
+  ggplot(aes(x = price)) +
+  geom_histogram(binwidth = counting_fd) +
+  facet_wrap(~ carat_tier, scales = "free")
+
+invisible(ggplot_build(p_check))
+calls() - 1
+```
+
+###
+
+A little-known feature of `geom_histogram()` is that the `binwidth` argument can be a function, executed once for each group or facet so different facets receive different binwidths. Our stateful counter records `4` calls—one per weight tier—rather than one global binwidth across all `53,940` diamonds.
+
+### Exercise 10
+
+Before plotting, check what finer sub-carat bins reveal near `\$1,500` in `diamonds`. Replace the code in that chunk to filter `diamonds` to `price >= 1350 & price <= 1650`, cut `price` at `c(1350, 1454, 1545, 1650)` with `include.lowest = TRUE` and `dig.lab = 5`, and count rows per band with `count(band, .drop = FALSE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-10
+#| echo: false
+learnr2::question(
+  "Before plotting, check what finer sub-carat bins reveal near $1,500 in diamonds. Replace the code in that chunk to filter diamonds to price >= 1350 & price <= 1650, cut price at c(1350, 1454, 1545, 1650) with include.lowest = TRUE and dig.lab = 5, and count rows per band with count(band, .drop = FALSE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-10-answer
+#| echo: true
+diamonds |>
+  filter(price >= 1350, price <= 1650) |>
+  mutate(
+    band = cut(
+      price,
+      breaks = c(1350, 1454, 1545, 1650),
+      include.lowest = TRUE,
+      dig.lab = 5
+    )
+  ) |>
+  count(band, .drop = FALSE)
+```
+
+###
+
+Exactly `1,013` diamonds sit in `[1350,1454]` and `1,015` sit in `(1545,1650]`, yet `0` diamonds out of all `53,940` appear in `(1454,1545]`. A coarse `\$500` binwidth merges that `\$90` missing-data gap into neighboring prices, whereas `\$26` and `\$105` Freedman-Diaconis bins are narrow enough to expose it.
+
+### Exercise 11
+
+Replace the code in that chunk to define `base_bins()` and plot `price` across the four ordered `carat_tier` facets using `geom_histogram(binwidth = base_bins("FD"))` and `facet_wrap(~ carat_tier, scales = "free")`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-11
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to define base_bins() and plot price across the four ordered carat_tier facets using geom_histogram(binwidth = base_bins(\"FD\")) and facet_wrap(~ carat_tier, scales = \"free\"). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-11-answer
+#| echo: true
+#| fig-alt: "Four-panel faceted histogram of diamond price by carat tier with free x and y scales and Freedman-Diaconis binwidths. Each panel displays a smooth right-skewed distribution tailored to its own price range, and the top two panels (Under 0.5 ct and 0.5 to 0.99 ct) show a sharp vertical empty gap dropping to zero at $1,500."
+base_bins <- function(type) {
+  fun <- switch(type,
+    Sturges = nclass.Sturges,
+    scott = nclass.scott,
+    FD = nclass.FD,
+    stop("Unknown type", call. = FALSE)
+  )
+  function(x) {
+    (max(x) - min(x)) / fun(x)
+  }
+}
+
+diamonds |>
+  mutate(
+    carat_tier = case_when(
+      carat < 0.5 ~ "Under 0.5 ct",
+      carat < 1.0 ~ "0.5 to 0.99 ct",
+      carat < 1.5 ~ "1.0 to 1.49 ct",
+      TRUE ~ "1.5 ct and up"
+    ) |>
+      factor(levels = c(
+        "Under 0.5 ct",
+        "0.5 to 0.99 ct",
+        "1.0 to 1.49 ct",
+        "1.5 ct and up"
+      ))
+  ) |>
+  ggplot(aes(x = price)) +
+  geom_histogram(binwidth = base_bins("FD")) +
+  facet_wrap(~ carat_tier, scales = "free")
+```
+
+###
+
+Passing `base_bins("FD")` gives every facet a smooth histogram matched to its own price spread (`\$26` up to `\$587`) without over-smoothing small stones or under-smoothing large ones. Look at `1500` on the x-axis of both `Under 0.5 ct` and `0.5 to 0.99 ct`: the bars drop cleanly to zero right where `(1454,1545]` is empty.
+
+### Exercise 12
+
+Improve the plot. Style the bars (`fill = "steelblue"`, `color = "white"`, `linewidth = 0.1`), format the x-axis with `label_dollar()` and the y-axis with `label_comma()` from **scales**, and add a minimal theme, a title, human-readable axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Style the bars (fill = \"steelblue\", color = \"white\", linewidth = 0.1), format the x-axis with label_dollar() and the y-axis with label_comma() from scales, and add a minimal theme, a title, human-readable axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-12-answer
+#| echo: true
+#| fig-alt: "Polished four-panel histogram of diamond prices across four carat tiers using Freedman-Diaconis binwidths from $26 to $587, dollar-formatted x-axes, and comma-formatted y-axes. Right-skewed price curves appear clearly in every weight class alongside a visible zero-count gap around $1,500 in the Under 0.5 ct and 0.5 to 0.99 ct panels."
+base_bins <- function(type) {
+  fun <- switch(type,
+    Sturges = nclass.Sturges,
+    scott = nclass.scott,
+    FD = nclass.FD,
+    stop("Unknown type", call. = FALSE)
+  )
+  function(x) {
+    (max(x) - min(x)) / fun(x)
+  }
+}
+
+diamonds |>
+  mutate(
+    carat_tier = case_when(
+      carat < 0.5 ~ "Under 0.5 ct",
+      carat < 1.0 ~ "0.5 to 0.99 ct",
+      carat < 1.5 ~ "1.0 to 1.49 ct",
+      TRUE ~ "1.5 ct and up"
+    ) |>
+      factor(levels = c(
+        "Under 0.5 ct",
+        "0.5 to 0.99 ct",
+        "1.0 to 1.49 ct",
+        "1.5 ct and up"
+      ))
+  ) |>
+  ggplot(aes(x = price)) +
+  geom_histogram(
+    binwidth = base_bins("FD"),
+    fill = "steelblue",
+    color = "white",
+    linewidth = 0.1
+  ) +
+  facet_wrap(~ carat_tier, scales = "free") +
+  scale_x_continuous(labels = label_dollar()) +
+  scale_y_continuous(labels = label_comma()) +
+  theme_minimal() +
+  labs(
+    title = "Diamond Prices by Carat Tier",
+    subtitle = "Per-facet Freedman-Diaconis binwidths ($26 to $587) resolve each tier's skew\nand expose the missing $1,455-$1,545 price band",
+    x = "Price",
+    y = "Number of diamonds",
+    caption = "Source: ggplot2::diamonds dataset (53,940 round-cut diamonds)"
+  )
+```
+
+###
+
+Three function factories work together in this chart: `base_bins("FD")` computes a group-specific binwidth for each facet, while `label_dollar()` and `label_comma()` manufacture tick formatters for the x- and y-axes. Because the x-axis ticks already carry dollar signs, the axis title reads `"Price"` without a redundant unit suffix.
+
+### Exercise 13
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Plot diamond prices with adaptive histogram binwidths
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: factory-fundamentals-and-graphical-factories-13
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Plot diamond prices with adaptive histogram binwidths In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c2e41b (HEAD -> main, origin/main) Plot diamond prices with adaptive histogram binwidths
+4d7a108 Create analysis.qmd
+1e8b320 Initial commit
+```
+
+###
+
+Isolating binwidth selection inside `base_bins()` keeps the plotting pipeline focused on data and aesthetics rather than per-panel arithmetic. Recording a commit here gives you a clean checkpoint before building statistical function factories.
+
+## Statistical factories and functionals
+
+Function factories provide clean solutions in statistics whenever a power parameter, a fitted baseline model, or an observed sample stays fixed across repeated evaluations. This topic builds Box-Cox, bootstrap, and Poisson maximum-likelihood factories, pairs them with **[purrr](https://purrr.tidyverse.org/)** functionals, and estimates hourly departure schedules across New York City's three major airports.
+
+### Exercise 1
+
+Start a new chunk that defines `boxcox2(lambda)` (`force(lambda)`, returning `function(x) log(x)` when `lambda == 0` and `function(x) (x ^ lambda - 1) / lambda` otherwise) and maps it with `map()` from **purrr** over `powers <- list(reciprocal = -1, inv_sqrt = -0.5, log = 0, sqrt = 0.5, linear = 1)` into `bc_funs`. Test `with(bc_funs, round(c(log(100), sqrt(100)), 2))`, then build a tibble showing how each manufactured function changes the skewness (`mean((y - mean(y))^3) / sd(y)^3`, rounded to 2 decimal places) of `diamonds$price`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines boxcox2(lambda) (force(lambda), returning function(x) log(x) when lambda == 0 and function(x) (x ^ lambda - 1) / lambda otherwise) and maps it with map() from purrr over powers <- list(reciprocal = -1, inv_sqrt = -0.5, log = 0, sqrt = 0.5, linear = 1) into bc_funs. Test with(bc_funs, round(c(log(100), sqrt(100)), 2)), then build a tibble showing how each manufactured function changes the skewness (mean((y - mean(y))^3) / sd(y)^3, rounded to 2 decimal places) of diamonds$price. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-1-answer
+#| echo: true
+boxcox2 <- function(lambda) {
+  force(lambda)
+  if (lambda == 0) {
+    function(x) log(x)
+  } else {
+    function(x) (x ^ lambda - 1) / lambda
+  }
+}
+
+powers <- list(
+  reciprocal = -1,
+  inv_sqrt = -0.5,
+  log = 0,
+  sqrt = 0.5,
+  linear = 1
+)
+
+bc_funs <- map(powers, boxcox2)
+with(bc_funs, round(c(log(100), sqrt(100)), 2))
+
+skewness <- function(y) {
+  mean((y - mean(y)) ^ 3) / (sd(y) ^ 3)
+}
+
+tibble(
+  transform = names(bc_funs),
+  lambda = unlist(powers),
+  price_skew = map_dbl(bc_funs, \(f) round(skewness(f(diamonds$price)), 2))
+)
+```
+
+###
+
+Combining functionals and function factories turns a list of parameter values into a named family of unary functions, and `with()` lets you call them without repeating `bc_funs$`. On `diamonds$price`, raw linear prices are strongly right-skewed (`1.62`), `sqrt` (`0.5`) cuts skewness to `0.84`, and `log` (`0`) brings the distribution nearly to symmetry (`0.12`) before negative powers over-correct into left skew (`-0.51` and `-1.08`).
+
+### Exercise 2
+
+Replace the code in that chunk to build the chapter's nonparametric bootstrap generator `boot_permute(df, var)` (`n <- nrow(df)`, `force(var)`, returning `function() { col <- df[[var]]; col[sample(n, replace = TRUE)] }`). Set `set.seed(1)`, manufacture `boot_price <- boot_permute(diamonds, "price")`, compute `200` bootstrap medians with `map_dbl(1:200, \(i) median(boot_price()))`, and report `c(median_price = median(diamonds$price), boot_se = round(sd(boot_medians), 2))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build the chapter's nonparametric bootstrap generator boot_permute(df, var) (n <- nrow(df), force(var), returning function() { col <- df[[var]]; col[sample(n, replace = TRUE)] }). Set set.seed(1), manufacture boot_price <- boot_permute(diamonds, \"price\"), compute 200 bootstrap medians with map_dbl(1:200, \\(i) median(boot_price())), and report c(median_price = median(diamonds$price), boot_se = round(sd(boot_medians), 2)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-2-answer
+#| echo: true
+boot_permute <- function(df, var) {
+  n <- nrow(df)
+  force(var)
+
+  function() {
+    col <- df[[var]]
+    col[sample(n, replace = TRUE)]
+  }
+}
+
+set.seed(1)
+boot_price <- boot_permute(diamonds, "price")
+boot_medians <- map_dbl(1:200, \(i) median(boot_price()))
+
+c(
+  median_price = median(diamonds$price),
+  boot_se = round(sd(boot_medians), 2)
+)
+```
+
+###
+
+Instead of thinking about a single bootstrap resample, a bootstrap generator yields a fresh resample every time it is called with zero arguments. Because R uses copy-on-modify semantics, `boot_permute()` shares the underlying `diamonds` columns rather than duplicating them, estimating a bootstrap standard error of `\$14.92` around the `\$2,401` median price.
+
+### Exercise 3
+
+Replace the code in that chunk to compare a parametric bootstrap factory `boot_model_heavy(df, formula)` (fitting `mod <- lm(formula, data = df)` once, extracting `fitted <- unname(fitted(mod))` and `resid <- unname(resid(mod))`, and returning `function() fitted + sample(resid)`) against `boot_model(df, formula)` (which adds `rm(mod)` before returning the closure). Call both on `diamonds` with `log(price) ~ log(carat) + cut`, measure `round(as.numeric(obj_size(...)) / 1e6, 2)` in megabytes, and verify with `set.seed(1)` before each call that `identical(b_heavy(), b_lean())` is `TRUE`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare a parametric bootstrap factory boot_model_heavy(df, formula) (fitting mod <- lm(formula, data = df) once, extracting fitted <- unname(fitted(mod)) and resid <- unname(resid(mod)), and returning function() fitted + sample(resid)) against boot_model(df, formula) (which adds rm(mod) before returning the closure). Call both on diamonds with log(price) ~ log(carat) + cut, measure round(as.numeric(obj_size(...)) / 1e6, 2) in megabytes, and verify with set.seed(1) before each call that identical(b_heavy(), b_lean()) is TRUE. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-3-answer
+#| echo: true
+boot_model_heavy <- function(df, formula) {
+  mod <- lm(formula, data = df)
+  fitted <- unname(fitted(mod))
+  resid <- unname(resid(mod))
+
+  function() {
+    fitted + sample(resid)
+  }
+}
+
+boot_model <- function(df, formula) {
+  mod <- lm(formula, data = df)
+  fitted <- unname(fitted(mod))
+  resid <- unname(resid(mod))
+  rm(mod)
+
+  function() {
+    fitted + sample(resid)
+  }
+}
+
+b_heavy <- boot_model_heavy(diamonds, log(price) ~ log(carat) + cut)
+b_lean <- boot_model(diamonds, log(price) ~ log(carat) + cut)
+
+set.seed(1)
+draw_heavy <- b_heavy()
+set.seed(1)
+draw_lean <- b_lean()
+
+tibble(
+  version = c("without_rm_mod", "with_rm_mod"),
+  mb = c(
+    round(as.numeric(obj_size(b_heavy)) / 1e6, 2),
+    round(as.numeric(obj_size(b_lean)) / 1e6, 2)
+  ),
+  identical_draws = identical(draw_heavy, draw_lean)
+)
+```
+
+###
+
+Fitting `lm()` inside the factory both forces `df` and `formula` immediately and avoids refitting the regression on every bootstrap draw. Linear model objects store complete copies of the model frame and QR decomposition, so `rm(mod)` cuts the closure's footprint from `9.30` MB to `4.32` MB while producing identical resamples (`TRUE`).
+
+### Exercise 4
+
+Replace the code in that chunk to build the chapter's two Poisson log-likelihood factories: `ll_poisson1(x)` (computing `n <- length(x)` in the factory, then `log(lambda) * sum(x) - n * lambda - sum(lfactorial(x))` inside `function(lambda)`) and `ll_poisson2(x)` (precomputing `n <- length(x)`, `sum_x <- sum(x)`, and `c <- sum(lfactorial(x))` in the factory). Test `ll1 <- ll_poisson2(x1)` on `x1 <- c(41, 30, 31, 38, 29, 24, 30, 29, 31, 38)` at `c(10, 20, 30)` and maximize it with `optimise(ll1, c(0, 100), maximum = TRUE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build the chapter's two Poisson log-likelihood factories: ll_poisson1(x) (computing n <- length(x) in the factory, then log(lambda) * sum(x) - n * lambda - sum(lfactorial(x)) inside function(lambda)) and ll_poisson2(x) (precomputing n <- length(x), sum_x <- sum(x), and c <- sum(lfactorial(x)) in the factory). Test ll1 <- ll_poisson2(x1) on x1 <- c(41, 30, 31, 38, 29, 24, 30, 29, 31, 38) at c(10, 20, 30) and maximize it with optimise(ll1, c(0, 100), maximum = TRUE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-4-answer
+#| echo: true
+ll_poisson1 <- function(x) {
+  n <- length(x)
+
+  function(lambda) {
+    log(lambda) * sum(x) - n * lambda - sum(lfactorial(x))
+  }
+}
+
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+x1 <- c(41, 30, 31, 38, 29, 24, 30, 29, 31, 38)
+ll1 <- ll_poisson2(x1)
+round(ll1(c(10, 20, 30)), 2)
+optimise(ll1, c(0, 100), maximum = TRUE)
+```
+
+###
+
+Working on the log scale turns a product of small probabilities into a numerically stable sum, and wrapping `x` in a factory reflects the statistical shift from $f(\lambda, \mathbf{x})$ to the likelihood $f_{\mathbf{x}}(\lambda)$. Evaluating `ll1()` through `optimise()` finds the maximum log-likelihood of `-30.27` at `lambda = 32.1`, matching `mean(x1)`.
+
+### Exercise 5
+
+Update that chunk to measure how much time precomputation saves during optimisation. Simulate `set.seed(1)` and `x_big <- rpois(10000, lambda = 32)`, create `f_recompute <- ll_poisson1(x_big)` and `f_precompute <- ll_poisson2(x_big)`, and benchmark `optimise(f_recompute, c(0, 100), maximum = TRUE)$maximum` against `optimise(f_precompute, c(0, 100), maximum = TRUE)$maximum` with `bench::mark(iterations = 20, filter_gc = FALSE) |> select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-5
+#| echo: false
+learnr2::question(
+  "Update that chunk to measure how much time precomputation saves during optimisation. Simulate set.seed(1) and x_big <- rpois(10000, lambda = 32), create f_recompute <- ll_poisson1(x_big) and f_precompute <- ll_poisson2(x_big), and benchmark optimise(f_recompute, c(0, 100), maximum = TRUE)$maximum against optimise(f_precompute, c(0, 100), maximum = TRUE)$maximum with bench::mark(iterations = 20, filter_gc = FALSE) |> select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-5-answer
+#| echo: true
+ll_poisson1 <- function(x) {
+  n <- length(x)
+  function(lambda) {
+    log(lambda) * sum(x) - n * lambda - sum(lfactorial(x))
+  }
+}
+
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+set.seed(1)
+x_big <- rpois(10000, lambda = 32)
+f_recompute <- ll_poisson1(x_big)
+f_precompute <- ll_poisson2(x_big)
+
+bench::mark(
+  recompute = optimise(f_recompute, c(0, 100), maximum = TRUE)$maximum,
+  precompute = optimise(f_precompute, c(0, 100), maximum = TRUE)$maximum,
+  iterations = 20,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+Any term that depends only on `x` can be computed once in the factory rather than on every step inside `optimise()`. Precomputing `n`, `sum_x`, and `sum(lfactorial(x))` reduces each likelihood evaluation to three scalar operations with `0B` of per-iteration vector allocation, speeding up `optimise()` on `10,000` observations more than a hundredfold.
+
+### Exercise 6
+
+Start a new chunk to build complete daily hourly departure counts across New York City's three airports (`EWR`, `JFK`, and `LGA`) from `flights` in **nycflights13**. Filter to non-cancelled flights (`!is.na(dep_time)`) in scheduled hours `5` through `23`, count rows as `departures` by `origin`, `year`, `month`, `day`, and `hour`, complete missing zero-departure hours across all 365 days with `complete(origin = c("EWR", "JFK", "LGA"), nesting(year, month, day), hour = 5:23, fill = list(departures = 0L))` from **[tidyr](https://tidyr.tidyverse.org/)**, assign the result to `hourly_departures`, and print it. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-6
+#| echo: false
+learnr2::question(
+  "Start a new chunk to build complete daily hourly departure counts across New York City's three airports (EWR, JFK, and LGA) from flights in nycflights13. Filter to non-cancelled flights (!is.na(dep_time)) in scheduled hours 5 through 23, count rows as departures by origin, year, month, day, and hour, complete missing zero-departure hours across all 365 days with complete(origin = c(\"EWR\", \"JFK\", \"LGA\"), nesting(year, month, day), hour = 5:23, fill = list(departures = 0L)) from tidyr, assign the result to hourly_departures, and print it. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-6-answer
+#| echo: true
+hourly_departures <- flights |>
+  filter(!is.na(dep_time), hour >= 5, hour <= 23) |>
+  count(origin, year, month, day, hour, name = "departures") |>
+  complete(
+    origin = c("EWR", "JFK", "LGA"),
+    nesting(year, month, day),
+    hour = 5:23,
+    fill = list(departures = 0L)
+  )
+
+hourly_departures
+```
+
+###
+
+Counting only present rows would silently omit hours when an airport had zero departures, biasing quiet late-night rate estimates upward. Completing the calendar grid yields `20,805` rows—`3` airports across `19` operating hours for all `365` days of 2013.
+
+### Exercise 7
+
+Start a new chunk that manufactures a Poisson log-likelihood closure `ll_fn = list(ll_poisson2(departures))` for each `(origin, hour)` group in `hourly_departures`, computes `mle_rate = map_dbl(ll_fn, \(f) optimise(f, c(1e-6, 100), maximum = TRUE)$maximum)`, and pivots hours `6`, `8`, `11`, `17`, `22`, and `23` wide across `EWR`, `JFK`, and `LGA` with `mle_rate` rounded to 2 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-7
+#| echo: false
+learnr2::question(
+  "Start a new chunk that manufactures a Poisson log-likelihood closure ll_fn = list(ll_poisson2(departures)) for each (origin, hour) group in hourly_departures, computes mle_rate = map_dbl(ll_fn, \\(f) optimise(f, c(1e-6, 100), maximum = TRUE)$maximum), and pivots hours 6, 8, 11, 17, 22, and 23 wide across EWR, JFK, and LGA with mle_rate rounded to 2 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-7-answer
+#| echo: true
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+hourly_departures |>
+  summarize(
+    ll_fn = list(ll_poisson2(departures)),
+    .by = c(origin, hour)
+  ) |>
+  mutate(
+    mle_rate = map_dbl(ll_fn, \(f) optimise(f, c(1e-6, 100), maximum = TRUE)$maximum)
+  ) |>
+  filter(hour %in% c(6, 8, 11, 17, 22, 23)) |>
+  mutate(mle_rate = round(mle_rate, 2)) |>
+  select(hour, origin, mle_rate) |>
+  pivot_wider(names_from = origin, values_from = mle_rate) |>
+  arrange(hour)
+```
+
+###
+
+Pairing `ll_poisson2()` with `map_dbl()` manufactures `57` precomputed log-likelihood functions in a list-column and maximizes every one. `EWR` peaks right at 6 AM (`30.00` departures per hour), whereas `JFK` surges to `29.22` at 8 AM, plunges to `8.08` at 11 AM, and still dispatches `6.32` and `2.81` overnight flights at 10 PM and 11 PM after `LGA` drops to `0.53` and `0.00`.
+
+### Exercise 8
+
+Replace the code in that chunk to summarize each airport's full 19-hour MLE schedule across `origin`: `peak_hour = hour[which.max(mle_rate)]`, `peak_rate = round(max(mle_rate), 1)`, `midday_low = round(min(mle_rate[hour >= 9 & hour <= 15]), 1)`, `late_night = round(sum(mle_rate[hour >= 22]), 2)`, and `daily_total = round(sum(mle_rate), 1)`, sorted by `origin`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize each airport's full 19-hour MLE schedule across origin: peak_hour = hour[which.max(mle_rate)], peak_rate = round(max(mle_rate), 1), midday_low = round(min(mle_rate[hour >= 9 & hour <= 15]), 1), late_night = round(sum(mle_rate[hour >= 22]), 2), and daily_total = round(sum(mle_rate), 1), sorted by origin. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-8-answer
+#| echo: true
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+hourly_departures |>
+  summarize(
+    mle_rate = optimise(ll_poisson2(departures), c(1e-6, 100), maximum = TRUE)$maximum,
+    .by = c(origin, hour)
+  ) |>
+  summarize(
+    peak_hour = hour[which.max(mle_rate)],
+    peak_rate = round(max(mle_rate), 1),
+    midday_low = round(min(mle_rate[hour >= 9 & hour <= 15]), 1),
+    late_night = round(sum(mle_rate[hour >= 22]), 2),
+    daily_total = round(sum(mle_rate), 1),
+    .by = origin
+  ) |>
+  arrange(origin)
+```
+
+###
+
+All three airports handle roughly 280 to 322 departures per day, yet their banking strategies diverge sharply. Domestic-heavy `EWR` and `LGA` peak at 6 AM (`30.0` and `22.9` per hour) and nearly shut down after 10 PM (`0.23` and `0.53` combined departures), while international hub `JFK` drops to `8.1` per hour at midday and dispatches `9.13` flights after 10 PM—twelve times `EWR` and `LGA` combined.
+
+### Exercise 9
+
+Check whether `JFK`'s dramatic swing from `29.22` departures at 8 AM down to `8.08` at 11 AM could be day-to-day sampling noise by putting `boot_permute()` back to work. Replace the code in that chunk to set `set.seed(1)`, manufacture bootstrap generators on `hourly_departures` for `JFK` at `hour == 8` and `hour == 11`, draw `200` bootstrap means for each, and report a tibble with `hour`, `mle_rate` (rounded to 2 decimal places), and `boot_se` (rounded to 2 decimal places). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: statistical-factories-and-functionals-9
+#| echo: false
+learnr2::question(
+  "Check whether JFK's dramatic swing from 29.22 departures at 8 AM down to 8.08 at 11 AM could be day-to-day sampling noise by putting boot_permute() back to work. Replace the code in that chunk to set set.seed(1), manufacture bootstrap generators on hourly_departures for JFK at hour == 8 and hour == 11, draw 200 bootstrap means for each, and report a tibble with hour, mle_rate (rounded to 2 decimal places), and boot_se (rounded to 2 decimal places). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-9-answer
+#| echo: true
+boot_permute <- function(df, var) {
+  n <- nrow(df)
+  force(var)
+  function() {
+    col <- df[[var]]
+    col[sample(n, replace = TRUE)]
+  }
+}
+
+set.seed(1)
+boot_jfk_8 <- boot_permute(
+  filter(hourly_departures, origin == "JFK", hour == 8),
+  "departures"
+)
+boot_jfk_11 <- boot_permute(
+  filter(hourly_departures, origin == "JFK", hour == 11),
+  "departures"
+)
+
+se_8 <- sd(map_dbl(1:200, \(i) mean(boot_jfk_8())))
+se_11 <- sd(map_dbl(1:200, \(i) mean(boot_jfk_11())))
+
+tibble(
+  hour = c(8, 11),
+  mle_rate = c(29.22, 8.08),
+  boot_se = round(c(se_8, se_11), 2)
+)
+```
+
+###
+
+Across 365 daily observations, the bootstrap standard errors at `JFK` are tiny—just `0.15` departures per hour at 8 AM and `0.10` at 11 AM. The 21-flight drop between 8 AM and 11 AM is over a hundred standard errors wide, reflecting rigid airline slot scheduling between morning transcontinental waves and evening international banks.
+
+### Exercise 10
+
+Replace the code in that chunk to compute `mle_rate` with `ll_poisson2()` and `optimise()` across all `57` `(origin, hour)` pairs of `hourly_departures` and plot `mle_rate` against `hour` as colored lines (`geom_line()`) by `origin`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: statistical-factories-and-functionals-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compute mle_rate with ll_poisson2() and optimise() across all 57 (origin, hour) pairs of hourly_departures and plot mle_rate against hour as colored lines (geom_line()) by origin. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-10-answer
+#| echo: true
+#| fig-alt: "Line chart of Poisson maximum-likelihood hourly departure rates from hour 5 to hour 23 for EWR, JFK, and LGA. EWR spikes first at hour 6 to 30 departures per hour, JFK spikes at hour 8 to 29.2 then dips sharply to 8.1 at hour 11 before rising above 23 in the late afternoon, and JFK stays well above EWR and LGA at hours 22 and 23."
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+hourly_departures |>
+  summarize(
+    mle_rate = optimise(ll_poisson2(departures), c(1e-6, 100), maximum = TRUE)$maximum,
+    .by = c(origin, hour)
+  ) |>
+  ggplot(aes(x = hour, y = mle_rate, color = origin)) +
+  geom_line()
+```
+
+###
+
+Plotting all 19 hours reveals `JFK`'s two-wave "M" profile in contrast to the steady daytime plateaus at `EWR` and `LGA`. After 9 PM (`hour > 21`), `EWR` and `LGA` plunge to the baseline while `JFK`'s line stays elevated for late-night overseas departures.
+
+### Exercise 11
+
+Improve the plot. Add `geom_point()`, label the x-axis at `seq(6, 21, by = 3)` with clock times (`"6 AM"`, `"9 AM"`, `"12 PM"`, `"3 PM"`, `"6 PM"`, `"9 PM"`), replace the airport codes in the legend with `"Newark (EWR)"`, `"Kennedy (JFK)"`, and `"LaGuardia (LGA)"`, and add a minimal theme, a title, human-readable axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: statistical-factories-and-functionals-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add geom_point(), label the x-axis at seq(6, 21, by = 3) with clock times (\"6 AM\", \"9 AM\", \"12 PM\", \"3 PM\", \"6 PM\", \"9 PM\"), replace the airport codes in the legend with \"Newark (EWR)\", \"Kennedy (JFK)\", and \"LaGuardia (LGA)\", and add a minimal theme, a title, human-readable axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: statistical-factories-and-functionals-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart of Poisson maximum-likelihood hourly departure rates across the day for Newark (EWR), Kennedy (JFK), and LaGuardia (LGA) in 2013. Newark peaks at 30.0 departures at 6 AM, Kennedy peaks at 29.2 at 8 AM before dipping to 8.1 at 11 AM and rebounding to 23.4 at 5 PM, and Kennedy sustains 9.1 late-night departures after 10 PM while Newark and LaGuardia drop near zero."
+ll_poisson2 <- function(x) {
+  n <- length(x)
+  sum_x <- sum(x)
+  c <- sum(lfactorial(x))
+  function(lambda) {
+    log(lambda) * sum_x - n * lambda - c
+  }
+}
+
+hourly_departures |>
+  summarize(
+    mle_rate = optimise(ll_poisson2(departures), c(1e-6, 100), maximum = TRUE)$maximum,
+    .by = c(origin, hour)
+  ) |>
+  ggplot(aes(x = hour, y = mle_rate, color = origin)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = seq(6, 21, by = 3),
+    labels = c("6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM")
+  ) +
+  scale_color_discrete(
+    breaks = c("EWR", "JFK", "LGA"),
+    labels = c("Newark (EWR)", "Kennedy (JFK)", "LaGuardia (LGA)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Hourly Departure Schedules at New York City Airports",
+    subtitle = "JFK splits into an 8 AM transcontinental wave (29.2/hr), an 11 AM lull (8.1/hr),\nand an evening international bank carrying 12x the post-10 PM traffic of EWR and LGA",
+    x = "Scheduled departure hour",
+    y = "Estimated departures per hour (Poisson MLE)",
+    color = "Airport",
+    caption = "Source: nycflights13 package (365 days across 2013)"
+  )
+```
+
+###
+
+Precomputing `sum(x)` and `sum(lfactorial(x))` inside `ll_poisson2()` lets `optimise()` fit all 57 airport-hour likelihoods in milliseconds. The finished schedule highlights how international slot banks give `JFK` a sharp 11 AM valley and a late-night red-eye tail absent at domestic-focused `EWR` and curfew-limited `LGA`.
+
+## Summary
+
+This tutorial covered [Chapter 10: Function factories](https://adv-r.hadley.nz/function-factories.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how function factories capture execution environments to manufacture custom functions, how **scales** and **ggplot2** use graphical factories for axis labels and adaptive histogram binwidths, and how statistical factories streamline Box-Cox transformations, bootstrap resampling, and maximum likelihood estimation.
+
+To explore every label and break factory built for **ggplot2**, browse the **scales** [package reference](https://scales.r-lib.org/reference/index.html). For the underlying lexical scoping rules that govern manufactured closures in base R, read the [Scope section of *An Introduction to R*](https://cran.r-project.org/doc/manuals/r-release/R-intro.html#Scope).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/function-factories/blob/main/analysis.qmd
+```
+
+###
+
+Whenever you write a function factory of your own, check two things before shipping it: call `force()` on arguments used only inside the manufactured function, and call `rm()` on large temporary objects you no longer need. Those two habits prevent both lazy-evaluation bugs and hidden memory leaks.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/function-factories/
+```
+
+###
+
+Function factories are also the key building block for *function operators*—functions that take one or more functions as input and return a modified function as output, such as caching results with **[memoise](https://memoise.r-lib.org/)** or capturing errors safely.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "function-factories")
+```

@@ -1,0 +1,1436 @@
+---
+title: "Translating R Code"
+subtitle: "Generating HTML tags with custom data masks and dynamic environments, and walking abstract syntax trees to translate R math to LaTeX and expose how SQL missing values flip airline rankings."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 21
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(dbplyr)
+library(lobstr)
+library(nycflights13)
+library(scales)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 21: Translating R code](https://adv-r.hadley.nz/translation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how first-class environments, lexical scoping, and metaprogramming in **[rlang](https://rlang.r-lib.org/)** and **[purrr](https://purrr.tidyverse.org/)** build domain-specific languages for HTML and LaTeX, and how **[dbplyr](https://dbplyr.tidyverse.org/)** translates R pipelines into SQL.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `translating-r-code`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Translating R Code"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named translating-r-code. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Translating R Code\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer -> Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+The combination of first-class environments, lexical scoping, and metaprogramming gives us a powerful toolkit for translating R code into other languages. Keeping generated HTML assets in `.gitignore` leaves your repository focused on source code as you build translators for HTML, LaTeX, and SQL.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **rlang**, **dbplyr**, **[lobstr](https://lobstr.r-lib.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[scales](https://scales.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, dbplyr, lobstr, nycflights13, and scales, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(dbplyr)
+library(lobstr)
+library(nycflights13)
+library(scales)
+```
+
+###
+
+Code translation pulls together environments, expressions, tidy evaluation, functional programming, and S3 classes. **rlang** provides quoting, unquoting, and `new_function()` for building domain-specific languages, while **dbplyr** demonstrates the same architecture at database scale.
+
+## Generating HTML with a tag DSL
+
+HTML underlies the majority of the web, nesting tags like `<body>`, `<h1>`, `<p>`, `<b>`, and void tags like `<img />` alongside named attributes and escaped special characters. This topic builds Chapter 21's HTML domain-specific language step by step, extends it with dynamic environments for unknown HTML5 tags, and measures how repeating HTML tags and attributes expands the `starwars` dataset from **[dplyr](https://dplyr.tidyverse.org/)** up to 13.8 times over CSV.
+
+### Exercise 1
+
+Start a new chunk that creates an S3 constructor `html()` setting `class = "advr_html"`, a `print.advr_html()` method prefixing `"<HTML> "`, and an `escape()` generic with two methods: `escape.character()` replacing `&`, `<`, and `>` with `&amp;`, `&lt;`, and `&gt;` before wrapping in `html()`, and `escape.advr_html()` returning its input unchanged. Test `escape("x > 1 & y < 2")`, `escape(escape("This is some text. 1 > 2"))`, and `escape(html("<hr />"))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that creates an S3 constructor html() setting class = \"advr_html\", a print.advr_html() method prefixing \"<HTML> \", and an escape() generic with two methods: escape.character() replacing &, <, and > with &amp;, &lt;, and &gt; before wrapping in html(), and escape.advr_html() returning its input unchanged. Test escape(\"x > 1 & y < 2\"), escape(escape(\"This is some text. 1 > 2\")), and escape(html(\"<hr />\")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-1-answer
+#| echo: true
+html <- function(x) structure(x, class = "advr_html")
+
+print.advr_html <- function(x, ...) {
+  out <- paste0("<HTML> ", x)
+  cat(paste(strwrap(out), collapse = "\n"), "\n", sep = "")
+}
+
+escape <- function(x) UseMethod("escape")
+
+escape.character <- function(x) {
+  x <- gsub("&", "&amp;", x)
+  x <- gsub("<", "&lt;", x)
+  x <- gsub(">", "&gt;", x)
+  html(x)
+}
+
+escape.advr_html <- function(x) x
+
+escape("x > 1 & y < 2")
+escape(escape("This is some text. 1 > 2"))
+escape(html("<hr />"))
+```
+
+###
+
+An S3 class is the cleanest way to distinguish regular user text that needs escaping from generated HTML that must not be double-escaped into `&amp;amp;` or `&amp;gt;`. Calling `escape()` twice on `"This is some text. 1 > 2"` still produces `1 &gt; 2`, while `html("<hr />")` lets trusted markup bypass escaping altogether.
+
+### Exercise 2
+
+HTML tags accept both named attributes (such as `id` and `class`) and unnamed child elements, so our tag functions need to separate `...` into named and unnamed components. Keep your `html()` and `escape()` helpers in the chunk, add `dots_partition(...)` wrapping `list2(...)` to return `list(named = ..., unnamed = ...)`, and inspect `str(dots_partition(a = 1, 2, b = 3, 4))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-2
+#| echo: false
+learnr2::question(
+  "HTML tags accept both named attributes (such as id and class) and unnamed child elements, so our tag functions need to separate ... into named and unnamed components. Keep your html() and escape() helpers in the chunk, add dots_partition(...) wrapping list2(...) to return list(named = ..., unnamed = ...), and inspect str(dots_partition(a = 1, 2, b = 3, 4)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-2-answer
+#| echo: true
+dots_partition <- function(...) {
+  dots <- list2(...)
+
+  if (is.null(names(dots))) {
+    is_named <- rep(FALSE, length(dots))
+  } else {
+    is_named <- names(dots) != ""
+  }
+
+  list(
+    named = dots[is_named],
+    unnamed = dots[!is_named]
+  )
+}
+
+str(dots_partition(a = 1, 2, b = 3, 4))
+```
+
+###
+
+Listing every valid HTML attribute as a formal function parameter is impractical because HTML5 also allows arbitrary `data-*` custom attributes. Wrapping `list2(...)` inside `dots_partition()` cleanly splits `a = 1` and `b = 3` into `named`, keeps `2` and `4` in `unnamed`, and gives every tag function tidy-dots support like `!!!` for free.
+
+### Exercise 3
+
+Add `escape_attr()`, `html_attribute()`, and `html_attributes()` to format named lists into single-quoted HTML attributes (`name='value'`, escaping `'` as `&#39;` and `"` as `&quot;`), then write a hand-built `p(...)` tag function. Test `p("Some text", class = "important", `data-value` = 10)` and map `p()` over the rows of `starwars` from **dplyr** whose `species` contains an apostrophe (`str_detect(species, "'")`), passing `name` as the text and `` `data-species` = species `` as an attribute. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-3
+#| echo: false
+learnr2::question(
+  "Add escape_attr(), html_attribute(), and html_attributes() to format named lists into single-quoted HTML attributes (name='value', escaping ' as &#39; and \" as &quot;), then write a hand-built p(...) tag function. Test p(\"Some text\", class = \"important\", `data-value` = 10) and map p() over the rows of dplyr::starwars whose species contains an apostrophe (str_detect(species, \"'\")), passing name as the text and `data-species` = species as an attribute. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-3-answer
+#| echo: true
+escape_attr <- function(x) {
+  x <- escape.character(x)
+  x <- gsub("'", "&#39;", x)
+  x <- gsub("\"", "&quot;", x)
+  x <- gsub("\r", "&#13;", x)
+  x <- gsub("\n", "&#10;", x)
+  x
+}
+
+html_attribute <- function(name, value = NULL) {
+  if (length(value) == 0) return(name)
+  if (length(value) != 1) stop("`value` must be NULL or length 1")
+
+  if (is.logical(value)) {
+    value <- tolower(value)
+  } else {
+    value <- escape_attr(as.character(value))
+  }
+  paste0(name, "='", value, "'")
+}
+
+html_attributes <- function(list) {
+  if (length(list) == 0) return("")
+  attr <- map2_chr(names(list), list, html_attribute)
+  paste0(" ", unlist(attr), collapse = "")
+}
+
+p <- function(...) {
+  dots <- dots_partition(...)
+  attribs <- html_attributes(dots$named)
+  children <- map_chr(dots$unnamed, \(x) escape(x))
+
+  html(paste0(
+    "<p",
+    attribs,
+    ">",
+    paste(children, collapse = ""),
+    "</p>"
+  ))
+}
+
+p("Some text", class = "important", `data-value` = 10)
+
+starwars |>
+  filter(str_detect(species, "'")) |>
+  select(name, species) |>
+  pmap(\(name, species) p(name, `data-species` = species))
+```
+
+###
+
+Four characters in `starwars` (`Yoda`, `Bib Fortuna`, `Ayla Secura`, and `Tion Medon`) have apostrophes in `species` (`Yoda's species`, `Twi'lek`, and `Pau'an`) that would prematurely close a single-quoted HTML attribute. Escaping `'` to `&#39;` inside `escape_attr()` produces valid `<p data-species='Yoda&#39;s species'>Yoda</p>` tags automatically.
+
+### Exercise 4
+
+Generalize `p()` into a function factory `tag(tag)` using `new_function()` with `exprs(... = )`, `expr()`, `env_parent(current_env())`, and `!!` unquoting to bake the opening `<tag` and closing `</tag>` strings directly into each generated function's body. Print `tag("b")`, define `p <- tag("p")`, `b <- tag("b")`, and `i <- tag("i")`, and evaluate `p("Some text & ", b(i("some bold italic text")), class = "mypara")`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-4
+#| echo: false
+learnr2::question(
+  "Generalize p() into a function factory tag(tag) using new_function() with exprs(... = ), expr(), env_parent(current_env()), and !! unquoting to bake the opening <tag and closing </tag> strings directly into each generated function's body. Print tag(\"b\"), define p <- tag(\"p\"), b <- tag(\"b\"), and i <- tag(\"i\"), and evaluate p(\"Some text & \", b(i(\"some bold italic text\")), class = \"mypara\"). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-4-answer
+#| echo: true
+tag <- function(tag) {
+  new_function(
+    exprs(... = ),
+    expr({
+      dots <- dots_partition(...)
+      attribs <- html_attributes(dots$named)
+      children <- map_chr(dots$unnamed, \(x) escape(x))
+
+      html(paste0(
+        !!paste0("<", tag),
+        attribs,
+        ">",
+        paste(children, collapse = ""),
+        !!paste0("</", tag, ">")
+      ))
+    }),
+    env_parent(current_env())
+  )
+}
+
+tag("b")
+
+p <- tag("p")
+b <- tag("b")
+i <- tag("i")
+p("Some text & ", b(i("some bold italic text")), class = "mypara")
+```
+
+###
+
+The `exprs(... = )` pairlist creates an empty `...` formal argument, while `!!paste0("<", tag)` and `!!paste0("</", tag, ">")` inline `"<b"` and `"</b>"` directly into the printed body of `tag("b")`. Because `b()` and `i()` already return `advr_html` objects, nesting them inside `p()` escapes `"Some text & "` to `&amp;` while leaving `<b><i>...</i></b>` untouched.
+
+### Exercise 5
+
+Void tags like `<img>`, `<br>`, and `<hr>` cannot have children and close with ` />` rather than `</img>`. Add `void_tag(tag)` using `new_function()` so it calls `abort()` if `length(dots$unnamed) > 0` and otherwise emits `<tag attribs />`. Test `img <- void_tag("img")` on `img(src = "myimg.png", width = 100, height = 100)` and capture the error message of `img("child text")` with `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-5
+#| echo: false
+learnr2::question(
+  "Void tags like <img>, <br>, and <hr> cannot have children and close with  /> rather than </img>. Add void_tag(tag) using new_function() so it calls abort() if length(dots$unnamed) > 0 and otherwise emits <tag attribs />. Test img <- void_tag(\"img\") on img(src = \"myimg.png\", width = 100, height = 100) and capture the error message of img(\"child text\") with tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-5-answer
+#| echo: true
+void_tag <- function(tag) {
+  new_function(
+    exprs(... = ),
+    expr({
+      dots <- dots_partition(...)
+      if (length(dots$unnamed) > 0) {
+        abort(!!paste0("<", tag, "> must not have unnamed arguments"))
+      }
+      attribs <- html_attributes(dots$named)
+
+      html(paste0(!!paste0("<", tag), attribs, " />"))
+    }),
+    env_parent(current_env())
+  )
+}
+
+img <- void_tag("img")
+img(src = "myimg.png", width = 100, height = 100)
+tryCatch(img("child text"), error = conditionMessage)
+```
+
+###
+
+Void tags have no content, so attributes like `src`, `width`, and `height` carry all of their information. Unquoting `!!paste0("<", tag, "> must not have unnamed arguments")` bakes a tag-specific diagnostic directly into each void function, catching accidental child text immediately with `"<img> must not have unnamed arguments"`.
+
+### Exercise 6
+
+Define Chapter 21's 94 container `tags` and 16 `void_tags` (110 HTML tags in total) and build the named list `html_tags` by mapping `tag` and `void_tag` over them. Check `identical(fn_env(html_tags$p), fn_env(html_tags$img))` to verify that generated tag functions share the same enclosing environment, and build a summary tibble counting how many of the 110 tag names collide with exported functions in `base`, `stats`, `utils`, `graphics`, **dplyr**, and **purrr** using `getNamespaceExports()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-6
+#| echo: false
+learnr2::question(
+  "Define Chapter 21's 94 container tags and 16 void_tags (110 HTML tags in total) and build the named list html_tags by mapping tag and void_tag over them. Check identical(fn_env(html_tags$p), fn_env(html_tags$img)) to verify that generated tag functions share the same enclosing environment, and build a summary tibble counting how many of the 110 tag names collide with exported functions in base, stats, utils, graphics, dplyr, and purrr using getNamespaceExports(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-6-answer
+#| echo: true
+tags <- c(
+  "a", "abbr", "address", "article", "aside", "audio", "b", "bdi", "bdo",
+  "blockquote", "body", "button", "canvas", "caption", "cite", "code",
+  "colgroup", "data", "datalist", "dd", "del", "details", "dfn", "div",
+  "dl", "dt", "em", "eventsource", "fieldset", "figcaption", "figure",
+  "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
+  "hgroup", "html", "i", "iframe", "ins", "kbd", "label", "legend", "li",
+  "mark", "map", "menu", "meter", "nav", "noscript", "object", "ol",
+  "optgroup", "option", "output", "p", "pre", "progress", "q", "ruby",
+  "rp", "rt", "s", "samp", "script", "section", "select", "small", "span",
+  "strong", "style", "sub", "summary", "sup", "table", "tbody", "td",
+  "textarea", "tfoot", "th", "thead", "time", "title", "tr", "u", "ul",
+  "var", "video"
+)
+
+void_tags <- c(
+  "area", "base", "br", "col", "command", "embed", "hr", "img", "input",
+  "keygen", "link", "meta", "param", "source", "track", "wbr"
+)
+
+html_tags <- c(
+  tags |> set_names() |> map(tag),
+  void_tags |> set_names() |> map(void_tag)
+)
+
+list(
+  n_tags = length(html_tags),
+  shared_env = identical(fn_env(html_tags$p), fn_env(html_tags$img))
+)
+
+c("base", "stats", "utils", "graphics", "dplyr", "purrr") |>
+  map(\(pkg) {
+    hits <- intersect(names(html_tags), getNamespaceExports(pkg))
+    tibble(
+      package = pkg,
+      n_collisions = length(hits),
+      colliding_tags = paste(sort(hits), collapse = ", ")
+    )
+  }) |>
+  list_rbind()
+```
+
+###
+
+Twenty of the 110 HTML tags (18.2%) collide with everyday R functions, including 7 in `base` (`body()`, `col()`, `q()`, `source()`, `sub()`, `summary()`, `table()`), 5 in `stats`, 4 in `utils`, 2 in `graphics`, `select()` in **dplyr**, and `map()` in **purrr**, so attaching them globally would break normal R code. Storing all 110 closures in `html_tags` keeps them isolated while sharing one lexical enclosing environment (`shared_env = TRUE`).
+
+### Exercise 7
+
+Write `with_html(code)` using `enquo()` and `eval_tidy(code, html_tags)` so tag functions are bound only while evaluating `code` inside a temporary data mask. Generate Chapter 21's target HTML snippet (`body(h1("A heading", id = "first"), p("Some text & ", b("some bold text.")), img(src = "myimg.png", width = 100, height = 100))`), and call `summary(c(10, 20, 30))` right afterward to verify that base R's `summary()` remains intact outside `with_html()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-7
+#| echo: false
+learnr2::question(
+  "Write with_html(code) using enquo() and eval_tidy(code, html_tags) so tag functions are bound only while evaluating code inside a temporary data mask. Generate Chapter 21's target HTML snippet (body(h1(\"A heading\", id = \"first\"), p(\"Some text & \", b(\"some bold text.\")), img(src = \"myimg.png\", width = 100, height = 100))), and call summary(c(10, 20, 30)) right afterward to verify that base R's summary() remains intact outside with_html(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-7-answer
+#| echo: true
+with_html <- function(code) {
+  code <- enquo(code)
+  eval_tidy(code, html_tags)
+}
+
+with_html(
+  body(
+    h1("A heading", id = "first"),
+    p("Some text & ", b("some bold text.")),
+    img(src = "myimg.png", width = 100, height = 100)
+  )
+)
+
+summary(c(10, 20, 30))
+```
+
+###
+
+Passing a named list of functions as the data mask to `eval_tidy()` mingles `html_tags` with the caller's environment only inside `with_html()`, giving a succinct API where R call nesting mirrors HTML tag nesting without cluttering the global namespace. If you ever need an overridden R function inside `with_html()`, qualify it explicitly as `base::summary()`.
+
+### Exercise 8
+
+Modern HTML5 elements like `<main>` and `<dialog>` and custom web components like `<flight-card>` or `<callout>` are absent from the fixed 110-tag list. Write a recursive helper `expr_calls()` that extracts every symbol in call position from an expression, then write `with_html_any(code)` that inspects `quo_get_expr(q)` and dynamically builds `tag()` functions for any unknown call names not already in `html_tags` or `getNamespaceExports("base")`. Test `with_html_any()` on `main(dialog("Gate changed & delayed", open = TRUE), callout(paste0("Flight ", 42), class = "alert"))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-8
+#| echo: false
+learnr2::question(
+  "Modern HTML5 elements like <main> and <dialog> and custom web components like <flight-card> or <callout> are absent from the fixed 110-tag list. Write a recursive helper expr_calls() that extracts every symbol in call position from an expression, then write with_html_any(code) that inspects quo_get_expr(q) and dynamically builds tag() functions for any unknown call names not already in html_tags or getNamespaceExports(\"base\"). Test with_html_any() on main(dialog(\"Gate changed & delayed\", open = TRUE), callout(paste0(\"Flight \", 42), class = \"alert\")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-8-answer
+#| echo: true
+expr_calls <- function(x) {
+  if (!is.call(x)) return(character())
+  fname <- if (is.symbol(x[[1]])) as.character(x[[1]]) else character()
+  c(fname, map(as.list(x[-1]), expr_calls) |> list_c(ptype = character()))
+}
+
+with_html_any <- function(code) {
+  q <- enquo(code)
+  calls <- unique(expr_calls(quo_get_expr(q)))
+  unknown <- setdiff(calls, c(names(html_tags), getNamespaceExports("base")))
+  extra_tags <- unknown |> set_names() |> map(tag)
+  eval_tidy(q, c(html_tags, extra_tags))
+}
+
+with_html_any(
+  main(
+    dialog("Gate changed & delayed", open = TRUE),
+    callout(paste0("Flight ", 42), class = "alert")
+  )
+)
+```
+
+###
+
+Walking the quoted AST before evaluation lets a DSL build a custom environment tailored to each expression on the fly. Here `main()`, `dialog()`, and `callout()` are synthesized dynamically as HTML tags (with `open = TRUE` converted to `open='true'`), while `paste0()` is excluded via `getNamespaceExports("base")` so it still concatenates `"Flight 42"` in R.
+
+### Exercise 9
+
+Now measure the byte cost of HTML markup across real data. Take all 87 characters and all 11 non-list columns of `starwars` from **dplyr** (`select(!where(is.list))`), convert values to strings with `NA` replaced by `""`, and for each column compute `mean_chars`, `csv_bytes` (`sum(nchar(vals, type = "bytes")) + length(vals)`), `bare_mult` (total bytes of `html_tags$td(val)` divided by `csv_bytes`), and `styled_mult` (total bytes of `html_tags$td(val, class = col_name)` divided by `csv_bytes`). Arrange in descending order of `styled_mult` and print all 11 rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-9
+#| echo: false
+learnr2::question(
+  "Now measure the byte cost of HTML markup across real data. Take all 87 characters and all 11 non-list columns of dplyr::starwars (select(!where(is.list))), convert values to strings with NA replaced by \"\", and for each column compute mean_chars, csv_bytes (sum(nchar(vals, type = \"bytes\")) + length(vals)), bare_mult (total bytes of html_tags$td(val) divided by csv_bytes), and styled_mult (total bytes of html_tags$td(val, class = col_name) divided by csv_bytes). Arrange in descending order of styled_mult and print all 11 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-9-answer
+#| echo: true
+starwars |>
+  select(!where(is.list)) |>
+  imap(\(col, nm) {
+    vals <- replace_na(as.character(col), "")
+    csv_bytes <- sum(nchar(vals, type = "bytes")) + length(vals)
+    bare_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v))), type = "bytes"))
+    styled_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v, class = nm))), type = "bytes"))
+    tibble(
+      column = nm,
+      mean_chars = round(mean(nchar(vals)), 2),
+      csv_bytes = csv_bytes,
+      bare_mult = round(bare_bytes / csv_bytes, 2),
+      styled_mult = round(styled_bytes / csv_bytes, 2)
+    )
+  }) |>
+  list_rbind() |>
+  arrange(desc(styled_mult)) |>
+  print(n = 11)
+```
+
+###
+
+Across all 957 cells (`5,841` bytes as CSV), bare `<td>` tags expand the payload 2.31 times (`13,497` bytes) and `class`-attributed cells expand it 4.95 times (`28,896` bytes). Short or sparse columns suffer worst: `birth_year` (`mean_chars = 1.10`, with 44 missing values still wrapped in `<td class='birth_year'></td>`) bloats 13.84 times, whereas `name` (`mean_chars = 10.29`) expands only 2.85 times.
+
+### Exercise 10
+
+Reshape the unrounded `bare_mult` and `styled_mult` columns from that `starwars` summary into long format and plot the HTML-to-CSV byte multiplier on the y-axis against `mean_chars` on the x-axis with **[ggplot2](https://ggplot2.tidyverse.org/)** using `geom_line()` and `geom_point()`, colored by markup style. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-10
+#| echo: false
+learnr2::question(
+  "Reshape the unrounded bare_mult and styled_mult columns from that starwars summary into long format and plot the HTML-to-CSV byte multiplier on the y-axis against mean_chars on the x-axis with ggplot2 using geom_line() and geom_point(), colored by markup style. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-10-answer
+#| echo: true
+#| fig-alt: "Line and scatter plot of HTML-to-CSV byte multiplier versus mean cell character length across 11 Star Wars columns for bare_mult and styled_mult. Both curves drop steeply from left to right: styled_mult falls from nearly 14 at 1.1 characters to 2.85 at 10.3 characters, while bare_mult falls from 4.8 to 1.71."
+starwars |>
+  select(!where(is.list)) |>
+  imap(\(col, nm) {
+    vals <- replace_na(as.character(col), "")
+    csv_bytes <- sum(nchar(vals, type = "bytes")) + length(vals)
+    bare_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v))), type = "bytes"))
+    styled_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v, class = nm))), type = "bytes"))
+    tibble(
+      column = nm,
+      mean_chars = mean(nchar(vals)),
+      bare_mult = bare_bytes / csv_bytes,
+      styled_mult = styled_bytes / csv_bytes
+    )
+  }) |>
+  list_rbind() |>
+  pivot_longer(c(bare_mult, styled_mult), names_to = "style", values_to = "multiplier") |>
+  ggplot(aes(x = mean_chars, y = multiplier, color = style)) +
+  geom_line() +
+  geom_point()
+```
+
+###
+
+Both curves trace a sharp hyperbolic drop because fixed per-cell tag syntax (`<td></td>` adds 9 bytes vs 1 CSV delimiter, and ` class='col'` adds another 9 bytes plus the column name's length) dominates short cells. Notice the small sawtooth bumps along the upper `styled_mult` curve where longer column names like `hair_color` and `skin_color` cost extra attribute bytes on every single row.
+
+### Exercise 11
+
+Improve the plot. Label the two series `"Attributed (<td class='col'>)"` and `"Bare (<td>)"`, format the y-axis with `scales::label_number(suffix = "x")` starting at `1`, label the standout columns (`birth_year`, `mass`, `height`, and `name`) on the attributed curve, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Label the two series \"Attributed (<td class='col'>)\" and \"Bare (<td>)\", format the y-axis with scales::label_number(suffix = \"x\") starting at 1, label the standout columns (birth_year, mass, height, and name) on the attributed curve, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-11-answer
+#| echo: true
+#| fig-alt: "Polished line and point chart showing HTML Cell Byte Multiplier by Column Length Across Star Wars Characters. Attributed <td class='col'> tags start at 13.8x CSV size on birth_year (1.1 chars), drop through mass (9.3x) and height (7.2x), and reach 2.8x on name (10.3 chars), whereas bare <td> tags drop smoothly from 4.8x to 1.7x."
+sw_markup <- starwars |>
+  select(!where(is.list)) |>
+  imap(\(col, nm) {
+    vals <- replace_na(as.character(col), "")
+    csv_bytes <- sum(nchar(vals, type = "bytes")) + length(vals)
+    bare_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v))), type = "bytes"))
+    styled_bytes <- sum(nchar(map_chr(vals, \(v) unclass(html_tags$td(v, class = nm))), type = "bytes"))
+    tibble(
+      column = nm,
+      mean_chars = mean(nchar(vals)),
+      bare_mult = bare_bytes / csv_bytes,
+      styled_mult = styled_bytes / csv_bytes
+    )
+  }) |>
+  list_rbind()
+
+sw_markup |>
+  pivot_longer(c(bare_mult, styled_mult), names_to = "style", values_to = "multiplier") |>
+  ggplot(aes(x = mean_chars, y = multiplier, color = style)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.3) +
+  geom_text(
+    data = filter(sw_markup, column %in% c("birth_year", "mass", "height", "name")),
+    aes(x = mean_chars, y = styled_mult, label = column),
+    color = "grey25",
+    size = 3.2,
+    hjust = -0.15,
+    vjust = -0.4,
+    inherit.aes = FALSE
+  ) +
+  scale_x_continuous(limits = c(0.8, 11.8), labels = label_number(suffix = " chars")) +
+  scale_y_continuous(limits = c(1, 15), labels = label_number(suffix = "x")) +
+  scale_color_discrete(
+    breaks = c("styled_mult", "bare_mult"),
+    labels = c("Attributed (<td class='col'>)", "Bare (<td>)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "HTML Table Markup Overhead vs. CSV by Cell Length",
+    subtitle = "Repeating class attributes on every <td> bloats sparse numeric columns up to 13.8x over CSV,\nmore than double the 4.8x overhead of bare <td> tags",
+    x = "Average cell value length",
+    y = "HTML size relative to CSV",
+    color = "Cell markup",
+    caption = "Source: dplyr::starwars (87 characters across 11 atomic columns), serialized via Chapter 21 HTML DSL"
+  )
+```
+
+###
+
+Anchoring the y-axis at `1x` shows why production HTML table generators style columns via `<colgroup>` or CSS `:nth-child()` selectors instead of repeating `class='...'` attributes on every `<td>` cell. On sparse numeric columns like `birth_year` and `mass`, per-cell attributes more than double the HTML payload (`13.8x` vs `4.8x`, and `9.3x` vs `4.2x`).
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Build HTML tag DSL and measure markup overhead
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: generating-html-with-a-tag-dsl-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Build HTML tag DSL and measure markup overhead In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+c41e9a8 (HEAD -> main, origin/main) Build HTML tag DSL and measure markup overhead
+a83d0f7 Add libraries and YAML options
+2f61b4c Initial commit
+```
+
+###
+
+Our HTML DSL needed to translate function calls only, leaving strings and numbers to evaluate normally. Next we will translate mathematical R expressions into LaTeX and data pipelines into SQL, where variable names, operators, and unknown functions must all be transformed without ever evaluating in the caller's environment.
+
+## Translating math to LaTeX and pipes to SQL
+
+Converting mathematical R code into LaTeX requires translating both symbols (`pi` to `\pi`) and function calls (`sqrt(frac(a, b))` to `\sqrt{\frac{a}{b}}`), including arbitrary variables and unknown functions discovered by walking the abstract syntax tree. This topic builds Chapter 21's four-layer LaTeX translator, then inspects how **dbplyr** applies the same metaprogramming strategy to SQL and uncovers how SQL's `NULL` handling flips airline reliability rankings across all 336,776 flights in `flights`.
+
+### Exercise 1
+
+Start a new chunk that defines the `latex()` S3 constructor (`class = "advr_latex"`), a `print.advr_latex()` method prefixing `"<LATEX> "`, Chapter 21's 39-element `greek` character vector bound to `paste0("\\", greek)` inside `greek_env <- as_environment(greek_list)`, an initial `latex_env(expr)` returning `greek_env`, and `to_math(x)` capturing `enexpr(x)` and evaluating it with `eval_bare(expr, latex_env(expr))`. Test `to_math(pi)`, `to_math(beta)`, and `to_math(Sigma)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines the latex() S3 constructor (class = \"advr_latex\"), a print.advr_latex() method prefixing \"<LATEX> \", Chapter 21's 39-element greek character vector bound to paste0(\"\\\\\", greek) inside greek_env <- as_environment(greek_list), an initial latex_env(expr) returning greek_env, and to_math(x) capturing enexpr(x) and evaluating it with eval_bare(expr, latex_env(expr)). Test to_math(pi), to_math(beta), and to_math(Sigma). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-1-answer
+#| echo: true
+latex <- function(x) structure(x, class = "advr_latex")
+
+print.advr_latex <- function(x, ...) {
+  cat("<LATEX> ", x, "\n", sep = "")
+}
+
+greek <- c(
+  "alpha", "theta", "tau", "beta", "vartheta", "pi", "upsilon",
+  "gamma", "varpi", "phi", "delta", "kappa", "rho", "varphi",
+  "epsilon", "lambda", "varrho", "chi", "varepsilon", "mu", "sigma", "psi",
+  "zeta", "nu", "varsigma", "omega", "eta", "xi",
+  "Gamma", "Lambda", "Sigma", "Psi", "Delta", "Xi", "Upsilon", "Omega",
+  "Theta", "Pi", "Phi"
+)
+greek_list <- set_names(paste0("\\", greek), greek)
+greek_env <- as_environment(greek_list)
+
+latex_env <- function(expr) {
+  greek_env
+}
+
+to_math <- function(x) {
+  expr <- enexpr(x)
+  out <- eval_bare(expr, latex_env(expr))
+  latex(out)
+}
+
+to_math(pi)
+to_math(beta)
+to_math(Sigma)
+```
+
+###
+
+Unlike `with_html()`, `to_math()` captures a bare expression with `enexpr()` and evaluates it with `eval_bare()` rather than a quosure, so `pi` resolves to `"\pi"` inside `greek_env` instead of base R's `3.141593` and `beta` resolves to `"\beta"` instead of `base::beta()`. Users who want a value computed in R before translation must opt in explicitly with `!!`.
+
+### Exercise 2
+
+Unknown non-Greek symbols like `x` or `arr_delay` should evaluate to their own names (`"x"`, `"arr_delay"`), which requires walking the AST to discover what symbols appear in `expr`. Add `expr_type()`, `switch_expr()`, `all_names_rec()`, and `all_names()`, then update `latex_env(expr)` so `symbol_env` (mapping each discovered symbol to itself) becomes the parent of `env_clone(greek_env, parent = symbol_env)`. Test `all_names(expr(x + y + f(a, b, c, 10)))`, `to_math(x)`, `to_math(arr_delay)`, and `to_math(pi)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-2
+#| echo: false
+learnr2::question(
+  "Unknown non-Greek symbols like x or arr_delay should evaluate to their own names (\"x\", \"arr_delay\"), which requires walking the AST to discover what symbols appear in expr. Add expr_type(), switch_expr(), all_names_rec(), and all_names(), then update latex_env(expr) so symbol_env (mapping each discovered symbol to itself) becomes the parent of env_clone(greek_env, parent = symbol_env). Test all_names(expr(x + y + f(a, b, c, 10))), to_math(x), to_math(arr_delay), and to_math(pi). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-2-answer
+#| echo: true
+expr_type <- function(x) {
+  if (is_syntactic_literal(x)) {
+    "constant"
+  } else if (is.symbol(x)) {
+    "symbol"
+  } else if (is.call(x)) {
+    "call"
+  } else if (is.pairlist(x)) {
+    "pairlist"
+  } else {
+    typeof(x)
+  }
+}
+
+switch_expr <- function(x, ...) {
+  switch(
+    expr_type(x),
+    ...,
+    stop("Don't know how to handle type ", typeof(x), call. = FALSE)
+  )
+}
+
+all_names_rec <- function(x) {
+  switch_expr(
+    x,
+    constant = character(),
+    symbol = as.character(x),
+    call = map(as.list(x[-1]), all_names) |> list_c(ptype = character())
+  )
+}
+
+all_names <- function(x) {
+  unique(all_names_rec(x))
+}
+
+latex_env <- function(expr) {
+  names <- all_names(expr)
+  symbol_env <- as_environment(set_names(names))
+
+  env_clone(greek_env, parent = symbol_env)
+}
+
+all_names(expr(x + y + f(a, b, c, 10)))
+to_math(x)
+to_math(arr_delay)
+to_math(pi)
+```
+
+###
+
+Notice how `x[-1]` strips the function name (`+` and `f`) at each call node so `all_names()` returns only argument symbols `c("x", "y", "a", "b", "c")` and ignores the constant `10`. Cloning `greek_env` with `symbol_env` as its parent ensures lexical lookup checks Greek symbols first (`pi` becomes `\pi`) before falling back to `symbol_env` (`arr_delay` stays `arr_delay`).
+
+### Exercise 3
+
+Add `unary_op(left, right)` and `binary_op(sep)` using `new_function()`, build `f_env` (`child_env(.parent = empty_env(), ...)` defining `+`, `-`, `*`, `/`, `^`, `[` as `"_"`, `{`, `(`, `paste`, `sqrt`, `sin`, `log`, `abs`, `frac`, `hat`, and `tilde`), and set `parent = f_env` on `symbol_env` inside `latex_env()`. Test `to_math(sin(x + pi))`, `to_math(log(x[i]^2))`, and `to_math(sin(sin))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-3
+#| echo: false
+learnr2::question(
+  "Add unary_op(left, right) and binary_op(sep) using new_function(), build f_env (child_env(.parent = empty_env(), ...) defining +, -, *, /, ^, [ as \"_\", {, (, paste, sqrt, sin, log, abs, frac, hat, and tilde), and set parent = f_env on symbol_env inside latex_env(). Test to_math(sin(x + pi)), to_math(log(x[i]^2)), and to_math(sin(sin)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-3-answer
+#| echo: true
+unary_op <- function(left, right) {
+  new_function(
+    exprs(e1 = ),
+    expr(paste0(!!left, e1, !!right)),
+    base_env()
+  )
+}
+
+binary_op <- function(sep) {
+  new_function(
+    exprs(e1 = , e2 = ),
+    expr(paste0(e1, !!sep, e2)),
+    base_env()
+  )
+}
+
+f_env <- child_env(
+  .parent = empty_env(),
+  `+` = binary_op(" + "),
+  `-` = binary_op(" - "),
+  `*` = binary_op(" * "),
+  `/` = binary_op(" / "),
+  `^` = binary_op("^"),
+  `[` = binary_op("_"),
+  `{` = unary_op("\\left{ ", " \\right}"),
+  `(` = unary_op("\\left( ", " \\right)"),
+  paste = paste,
+  sqrt = unary_op("\\sqrt{", "}"),
+  sin = unary_op("\\sin(", ")"),
+  log = unary_op("\\log(", ")"),
+  abs = unary_op("\\left| ", "\\right| "),
+  frac = function(a, b) paste0("\\frac{", a, "}{", b, "}"),
+  hat = unary_op("\\hat{", "}"),
+  tilde = unary_op("\\tilde{", "}")
+)
+
+latex_env <- function(expr) {
+  names <- all_names(expr)
+  symbol_env <- as_environment(set_names(names), parent = f_env)
+
+  env_clone(greek_env, parent = symbol_env)
+}
+
+to_math(sin(x + pi))
+to_math(log(x[i]^2))
+to_math(sin(sin))
+```
+
+###
+
+With R's lexical scoping rules working for us, even syntax tokens like `+`, `[`, `(`, and `{` can be rebound in `f_env` so `x[i]^2` translates directly to `x_i^2`. Placing `f_env` *above* `symbol_env` is what makes `to_math(sin(sin))` return `\sin(sin)`: R skips non-function strings when looking up the call `sin(...)` and finds `f_env$sin`, while the argument `sin` resolves to `"sin"` in `symbol_env`.
+
+### Exercise 4
+
+Complete the LaTeX DSL by handling unknown functions. Write `all_calls_rec()` and `all_calls()` to extract every call name from `expr`, write `unknown_op(op)` to wrap unknown calls in `\mathrm{op}(...)`, and chain all four environments in `latex_env()` (`greek_env` -> `symbol_env` -> `f_env` -> `call_env`). Test `all_calls(expr(f(g + b, c, d(a))))`, `to_math(sin(pi) + f(a))`, and `to_math(hat(y)[i] - frac(sum(x[i] - mu), sigma * sqrt(n)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-4
+#| echo: false
+learnr2::question(
+  "Complete the LaTeX DSL by handling unknown functions. Write all_calls_rec() and all_calls() to extract every call name from expr, write unknown_op(op) to wrap unknown calls in \\mathrm{op}(...), and chain all four environments in latex_env() (greek_env -> symbol_env -> f_env -> call_env). Test all_calls(expr(f(g + b, c, d(a)))), to_math(sin(pi) + f(a)), and to_math(hat(y)[i] - frac(sum(x[i] - mu), sigma * sqrt(n))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-4-answer
+#| echo: true
+all_calls_rec <- function(x) {
+  switch_expr(
+    x,
+    constant = ,
+    symbol = character(),
+    call = {
+      fname <- as.character(x[[1]])
+      children <- map(as.list(x[-1]), all_calls) |> list_c(ptype = character())
+      c(fname, children)
+    }
+  )
+}
+
+all_calls <- function(x) {
+  unique(all_calls_rec(x))
+}
+
+unknown_op <- function(op) {
+  new_function(
+    exprs(... = ),
+    expr({
+      contents <- paste(..., collapse = ", ")
+      paste0(!!paste0("\\mathrm{", op, "}("), contents, ")")
+    }),
+    base_env()
+  )
+}
+
+latex_env <- function(expr) {
+  calls <- all_calls(expr)
+  call_list <- map(set_names(calls), unknown_op)
+  call_env <- as_environment(call_list)
+
+  f_env <- env_clone(f_env, call_env)
+
+  names <- all_names(expr)
+  symbol_env <- as_environment(set_names(names), parent = f_env)
+
+  env_clone(greek_env, parent = symbol_env)
+}
+
+all_calls(expr(f(g + b, c, d(a))))
+to_math(sin(pi) + f(a))
+to_math(hat(y)[i] - frac(sum(x[i] - mu), sigma * sqrt(n)))
+```
+
+###
+
+In mathematical typesetting, upright Roman font (`\mathrm{sum}(...)` and `\mathrm{f}(a)`) tells readers that `f` and `sum` are functions rather than products of italic variables. Cloning `f_env` on top of `call_env` completes our four-layer environment hierarchy: Greek symbols override default symbols, and known math operators override fallback `\mathrm{}` functions.
+
+### Exercise 5
+
+One fully-fledged production example of R-to-DSL code translation is **dbplyr**, which powers the database backends for **dplyr**. Keep `all_calls()` in your chunk for a check later, create a simulated PostgreSQL connection with `con <- simulate_postgres()`, and run Chapter 21's four `translate_sql()` calls: `x^2`, `x < 5 & !is.na(x)`, `!first %in% c("John", "Roger", "Robert")`, and `select == 7`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-5
+#| echo: false
+learnr2::question(
+  "One fully-fledged production example of R-to-DSL code translation is dbplyr, which powers the database backends for dplyr. Keep all_calls() in your chunk for a check later, create a simulated PostgreSQL connection with con <- simulate_postgres(), and run Chapter 21's four translate_sql() calls: x^2, x < 5 & !is.na(x), !first %in% c(\"John\", \"Roger\", \"Robert\"), and select == 7. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-5-answer
+#| echo: true
+con <- simulate_postgres()
+
+translate_sql(x^2, con = con)
+translate_sql(x < 5 & !is.na(x), con = con)
+translate_sql(!first %in% c("John", "Roger", "Robert"), con = con)
+translate_sql(select == 7, con = con)
+```
+
+###
+
+Even four short expressions reveal how much SQL differs from R: `x^2` maps to `POWER("x", 2.0)`, `!is.na(x)` maps to `NOT(("x" IS NULL))`, and `==` becomes `=`. String values take single quotes (`'John'`), while column identifiers including reserved SQL keywords like `"select"` are safely wrapped in double quotes.
+
+### Exercise 6
+
+Translating R to SQL is complex because of the many idiosyncrasies of SQL dialects. Build a 4-row tibble comparing how `simulate_postgres()`, `simulate_sqlite()`, `simulate_mssql()`, and `simulate_mysql()` translate `paste0(carrier, "_", flight)` and `x^2` via `as.character(translate_sql(..., con = cn))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-6
+#| echo: false
+learnr2::question(
+  "Translating R to SQL is complex because of the many idiosyncrasies of SQL dialects. Build a 4-row tibble comparing how simulate_postgres(), simulate_sqlite(), simulate_mssql(), and simulate_mysql() translate paste0(carrier, \"_\", flight) and x^2 via as.character(translate_sql(..., con = cn)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-6-answer
+#| echo: true
+list(
+  PostgreSQL = simulate_postgres(),
+  SQLite = simulate_sqlite(),
+  `SQL Server` = simulate_mssql(),
+  MySQL = simulate_mysql()
+) |>
+  imap(\(cn, dialect) {
+    tibble(
+      dialect = dialect,
+      concat_sql = as.character(translate_sql(paste0(carrier, "_", flight), con = cn)),
+      power_sql = as.character(translate_sql(x^2, con = cn))
+    )
+  }) |>
+  list_rbind()
+```
+
+###
+
+Each backend swaps in its own evaluation environment of operator definitions and identifier quoting rules: `"carrier"` in PostgreSQL, `` `carrier` `` in SQLite and MySQL, and `[carrier]` in SQL Server. String concatenation alone requires three distinct translations (`CONCAT_WS()`, `||`, and `+`), all generated from the single R call `paste0(carrier, "_", flight)`.
+
+### Exercise 7
+
+Beyond syntax, SQL's three-valued `NULL` logic creates a critical semantic difference in aggregations. Build a `lazy_frame(flights, con = simulate_postgres())` pipeline that summarizes `n_scheduled = n()`, `late_flown = mean(ifelse(arr_delay > 15, 1, 0), na.rm = TRUE)`, and `disrupted_all = mean(ifelse(is.na(arr_delay) | arr_delay > 15, 1, 0), na.rm = TRUE)` grouped by `carrier`, and print the generated SQL with `show_query()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-7
+#| echo: false
+learnr2::question(
+  "Beyond syntax, SQL's three-valued NULL logic creates a critical semantic difference in aggregations. Build a lazy_frame(flights, con = simulate_postgres()) pipeline that summarizes n_scheduled = n(), late_flown = mean(ifelse(arr_delay > 15, 1, 0), na.rm = TRUE), and disrupted_all = mean(ifelse(is.na(arr_delay) | arr_delay > 15, 1, 0), na.rm = TRUE) grouped by carrier, and print the generated SQL with show_query(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-7-answer
+#| echo: true
+lazy_frame(flights, con = simulate_postgres()) |>
+  summarise(
+    n_scheduled = n(),
+    late_flown = mean(ifelse(arr_delay > 15, 1, 0), na.rm = TRUE),
+    disrupted_all = mean(ifelse(is.na(arr_delay) | arr_delay > 15, 1, 0), na.rm = TRUE),
+    .by = carrier
+  ) |>
+  show_query()
+```
+
+###
+
+Look closely at the first `CASE WHEN`: when `"arr_delay"` is `NULL` (a cancelled or diverted flight), both `"arr_delay" > 15.0` and `NOT ("arr_delay" > 15.0)` evaluate to `UNKNOWN`, so `CASE` returns `NULL` and SQL's `AVG()` silently drops every cancelled flight from the denominator. Only the second expression's explicit `("arr_delay" IS NULL)` guard counts cancelled flights as schedule disruptions alongside `COUNT(*)`.
+
+### Exercise 8
+
+Compare the AST call sets and PostgreSQL SQL translations of those two proportion formulas directly using `all_calls()` (from Exercise 4) and `translate_sql(..., window = FALSE, con = simulate_postgres())`, then evaluate the overall summary across all 336,776 rows of `flights` in **nycflights13** (`n_scheduled`, `n_cancelled`, `cancel_pct`, `late_flown_pct`, and `disrupted_all_pct`, rounded to 1 decimal place). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-8
+#| echo: false
+learnr2::question(
+  "Compare the AST call sets and PostgreSQL SQL translations of those two proportion formulas directly using all_calls() (from Exercise 4) and translate_sql(..., window = FALSE, con = simulate_postgres()), then evaluate the overall summary across all 336,776 rows of flights in nycflights13 (n_scheduled, n_cancelled, cancel_pct, late_flown_pct, and disrupted_all_pct, rounded to 1 decimal place). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-8-answer
+#| echo: true
+e_flown <- expr(mean(ifelse(arr_delay > 15, 1, 0), na.rm = TRUE))
+e_all <- expr(mean(ifelse(is.na(arr_delay) | arr_delay > 15, 1, 0), na.rm = TRUE))
+
+list(
+  flown_calls = all_calls(e_flown),
+  all_calls = all_calls(e_all)
+)
+
+flights |>
+  summarize(
+    n_scheduled = n(),
+    n_cancelled = sum(is.na(arr_delay)),
+    cancel_pct = round(mean(is.na(arr_delay)) * 100, 1),
+    late_flown_pct = round(mean(arr_delay > 15, na.rm = TRUE) * 100, 1),
+    disrupted_all_pct = round(mean(is.na(arr_delay) | arr_delay > 15) * 100, 1)
+  )
+```
+
+###
+
+Adding just two calls (`|` and `is.na`) to the AST keeps the `9,430` flights missing `arr_delay` (`2.8%` of all `336,776` scheduled departures) inside the denominator as failed arrivals. Across New York City's airports in 2013, accounting for cancellations lifts the overall disruption rate by 2.2 percentage points, from `23.7%` to `25.9%`.
+
+### Exercise 9
+
+Now break that comparison down across all 16 airlines by joining `flights` to `airlines` on `carrier`. For each carrier, compute `n_scheduled`, `cancel_pct`, `late_pct` (flown flights with `arr_delay > 15`), `disrupted_pct` (cancelled or `arr_delay > 15`), and `gap_pp` (`disrupted_pct - late_pct`), all in percentage points rounded to 1 decimal place. Arrange in descending order of `disrupted_pct` and print all 16 rows. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-9
+#| echo: false
+learnr2::question(
+  "Now break that comparison down across all 16 airlines by joining flights to airlines on carrier. For each carrier, compute n_scheduled, cancel_pct, late_pct (flown flights with arr_delay > 15), disrupted_pct (cancelled or arr_delay > 15), and gap_pp (disrupted_pct - late_pct), all in percentage points rounded to 1 decimal place. Arrange in descending order of disrupted_pct and print all 16 rows. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-9-answer
+#| echo: true
+flights |>
+  inner_join(airlines, by = "carrier") |>
+  summarize(
+    n_scheduled = n(),
+    cancel_pct = round(mean(is.na(arr_delay)) * 100, 1),
+    late_flown = mean(arr_delay > 15, na.rm = TRUE),
+    disrupted_all = mean(is.na(arr_delay) | arr_delay > 15),
+    late_pct = round(late_flown * 100, 1),
+    disrupted_pct = round(disrupted_all * 100, 1),
+    gap_pp = round((disrupted_all - late_flown) * 100, 1),
+    .by = c(carrier, name)
+  ) |>
+  select(carrier, name, n_scheduled, cancel_pct, late_pct, disrupted_pct, gap_pp) |>
+  arrange(desc(disrupted_pct)) |>
+  print(n = 16)
+```
+
+###
+
+Dropping `NULL` cancellations rewards regional carriers that cancel flights outright during storms and flips multiple rankings: Mesa (`YV`, `9.5%` cancelled) jumps `6.5` percentage points from `31.4%` to `37.9%` past Frontier (`F9`, `37.7%`), and Endeavor Air (`9E`, `6.3%` cancelled across `18,460` flights) jumps `4.7` points from `24.9%` to `29.7%`, flipping worse than both Southwest (`26.3%`) and JetBlue (`26.9%`). Meanwhile Hawaiian (`HA`, `0.0%` cancelled) has zero gap at `12.6%`.
+
+### Exercise 10
+
+Verify how small sample sizes interact with those cancellation jumps before plotting. Filter the carrier summary to the 5 carriers with fewer than `3,000` scheduled flights alongside the 3 regional carriers with more than `15,000` flights and cancellation rates above `5%`, showing `carrier`, `name`, `n_scheduled`, `cancel_pct`, `late_pct`, and `disrupted_pct`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-10
+#| echo: false
+learnr2::question(
+  "Verify how small sample sizes interact with those cancellation jumps before plotting. Filter the carrier summary to the 5 carriers with fewer than 3,000 scheduled flights alongside the 3 regional carriers with more than 15,000 flights and cancellation rates above 5%, showing carrier, name, n_scheduled, cancel_pct, late_pct, and disrupted_pct. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-10-answer
+#| echo: true
+flights |>
+  inner_join(airlines, by = "carrier") |>
+  summarize(
+    n_scheduled = n(),
+    cancel_pct = round(mean(is.na(arr_delay)) * 100, 1),
+    late_pct = round(mean(arr_delay > 15, na.rm = TRUE) * 100, 1),
+    disrupted_pct = round(mean(is.na(arr_delay) | arr_delay > 15) * 100, 1),
+    .by = c(carrier, name)
+  ) |>
+  filter(n_scheduled < 3000 | (n_scheduled > 15000 & cancel_pct > 5)) |>
+  arrange(desc(cancel_pct))
+```
+
+###
+
+SkyWest (`OO`) cancelled `9.4%` of its flights (`3` of just `32` scheduled departures), whereas regional feeders Endeavor (`9E`, `18,460` flights), ExpressJet (`EV`, `54,173` flights), and Envoy (`MQ`, `26,397` flights) cancelled `5.2%` to `6.3%` across nearly `100,000` combined flights. Keeping all 16 airlines on the plot preserves the full `336,776`-flight dataset while exposing both high-volume regional feeders and tiny specialty carriers.
+
+### Exercise 11
+
+Compute `late_flown` (`mean(arr_delay > 15, na.rm = TRUE)`) and `disrupted_all` (`mean(is.na(arr_delay) | arr_delay > 15)`) across all 16 airlines, reshape both proportions into long format, and plot the proportion on the x-axis against `fct_reorder(name, disrupted_all)` from **[forcats](https://forcats.tidyverse.org/)** on the y-axis using `geom_point()`, colored by metric. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-11
+#| echo: false
+learnr2::question(
+  "Compute late_flown (mean(arr_delay > 15, na.rm = TRUE)) and disrupted_all (mean(is.na(arr_delay) | arr_delay > 15)) across all 16 airlines, reshape both proportions into long format, and plot the proportion on the x-axis against fct_reorder(name, disrupted_all) from forcats on the y-axis using geom_point(), colored by metric. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-11-answer
+#| echo: true
+#| fig-alt: "Dot plot of arrival disruption proportions across all 16 airlines in nycflights13, ordered by disrupted_all from Hawaiian Airlines (0.126) at the bottom to Mesa Airlines (0.379) at the top, with two colored points per airline for late_flown and disrupted_all."
+flights |>
+  inner_join(airlines, by = "carrier") |>
+  summarize(
+    late_flown = mean(arr_delay > 15, na.rm = TRUE),
+    disrupted_all = mean(is.na(arr_delay) | arr_delay > 15),
+    .by = name
+  ) |>
+  mutate(name = fct_reorder(name, disrupted_all)) |>
+  pivot_longer(c(late_flown, disrupted_all), names_to = "metric", values_to = "share") |>
+  ggplot(aes(x = share, y = name, color = metric)) +
+  geom_point()
+```
+
+###
+
+Ordering the y-axis by `disrupted_all` makes the ranking reversals jump right out: on `late_flown` alone, points zig-zag out of order whenever a high-cancellation regional carrier like Mesa, SkyWest, or Endeavor sits far to the left of its true disruption rate. Adding horizontal connecting segments, percentage labels starting at `0%`, and cleaner airline names will turn those paired dots into a clear dumbbell chart.
+
+### Exercise 12
+
+Improve the plot into a dumbbell chart. Trim corporate suffixes (`Inc.`, `Co.`, `Corporation`) from `name`, connect `late_flown` and `disrupted_all` on each row with `geom_segment()`, format the x-axis from `0` with `scales::label_percent(accuracy = 1)`, label the two metrics `"Delayed > 15 min (flown only, SQL NULL dropped)"` and `"Delayed > 15 min or cancelled (IS NULL included)"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-12
+#| echo: false
+learnr2::question(
+  "Improve the plot into a dumbbell chart. Trim corporate suffixes (Inc., Co., Corporation) from name, connect late_flown and disrupted_all on each row with geom_segment(), format the x-axis from 0 with scales::label_percent(accuracy = 1), label the two metrics \"Delayed > 15 min (flown only, SQL NULL dropped)\" and \"Delayed > 15 min or cancelled (IS NULL included)\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: translating-math-to-latex-and-pipes-to-sql-12-answer
+#| echo: true
+#| fig-alt: "Dumbbell chart of NYC Flight Disruption Rate by Airline in 2013 starting at 0%, comparing Delayed > 15 min (flown only, SQL NULL dropped) against Delayed > 15 min or cancelled (IS NULL included) across all 16 airlines. Regional carriers show wide horizontal gaps—Endeavor Air jumps from 24.9% to 29.7% past JetBlue (26.9%) and Southwest (26.3%), and Mesa jumps from 31.4% to 37.9% past Frontier (37.7%)."
+carrier_disruption <- flights |>
+  inner_join(airlines, by = "carrier") |>
+  mutate(airline = str_remove(name, " (Inc\\.|Co\\.|Corporation)$")) |>
+  summarize(
+    late_flown = mean(arr_delay > 15, na.rm = TRUE),
+    disrupted_all = mean(is.na(arr_delay) | arr_delay > 15),
+    .by = airline
+  ) |>
+  mutate(airline = fct_reorder(airline, disrupted_all))
+
+carrier_disruption |>
+  pivot_longer(c(late_flown, disrupted_all), names_to = "metric", values_to = "share") |>
+  ggplot(aes(x = share, y = airline, color = metric)) +
+  geom_segment(
+    data = carrier_disruption,
+    aes(x = late_flown, xend = disrupted_all, y = airline, yend = airline),
+    color = "grey65",
+    linewidth = 0.9,
+    inherit.aes = FALSE
+  ) +
+  geom_point(size = 2.6) +
+  scale_x_continuous(
+    limits = c(0, 0.42),
+    labels = label_percent(accuracy = 1)
+  ) +
+  scale_color_discrete(
+    breaks = c("late_flown", "disrupted_all"),
+    labels = c(
+      "Delayed > 15 min (flown only, SQL NULL dropped)",
+      "Delayed > 15 min or cancelled (IS NULL included)"
+    )
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top") +
+  labs(
+    title = "Schedule Disruption by Airline at New York City Airports",
+    subtitle = "Ignoring NULL cancellations hides 3.8 to 7.1 percentage points of regional failures,\nflipping Endeavor Air (29.7%) worse than JetBlue (26.9%) and Mesa (37.9%) past Frontier",
+    x = "Share of scheduled flights",
+    y = NULL,
+    color = NULL,
+    caption = "Source: nycflights13 package (all 336,776 scheduled flights across 16 carriers, 2013)"
+  )
+```
+
+###
+
+Every horizontal segment visualizes the exact share of scheduled flights where `arr_delay` is `NULL` and would have arrived on time under the `flown only` denominator: `0.0` points for Hawaiian and under `0.8` points for Virgin America, Delta, and JetBlue, versus `3.8` to `7.1` points for Envoy, ExpressJet, Endeavor, Mesa, and SkyWest. Auditing the SQL that **dbplyr** emits with `show_query()` ensures target-language semantics never silently redefine your analytical denominator.
+
+## Summary
+
+This tutorial covered [Chapter 21: Translating R code](https://adv-r.hadley.nz/translation.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how first-class environments, lexical scoping, and metaprogramming in **rlang** and **purrr** build domain-specific languages for HTML and LaTeX, and how **dbplyr** translates R pipelines into SQL.
+
+To see how **dbplyr** maps hundreds of R functions across SQL backends, read the **dbplyr** article [Function translation](https://dbplyr.tidyverse.org/articles/translation-function.html). For production HTML generation in R built on the same tag-function and S3 escaping ideas, explore **[htmltools](https://rstudio.github.io/htmltools/)** and worked exercises in [*Advanced R Solutions*](https://advanced-r-solutions.rbind.io/translating-r-code.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/translating-r-code/blob/main/analysis.qmd
+```
+
+###
+
+Whether you evaluate inside a static list of functions like `html_tags` or construct a multi-layer environment chain like `latex_env()` by walking the AST, R's first-class environments let small, composable helpers translate arbitrary R expressions cleanly.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/translating-r-code/
+```
+
+###
+
+Whenever you use a domain-specific translator like **dbplyr** in production, inspect the generated target code with `translate_sql()` or `show_query()` so edge cases like escaping and `NULL` propagation behave exactly as intended.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "translating-r-code")
+```

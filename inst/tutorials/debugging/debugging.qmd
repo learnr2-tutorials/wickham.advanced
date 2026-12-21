@@ -1,0 +1,1205 @@
+---
+title: "Debugging"
+subtitle: "Call stacks, lazy evaluation, and regression tests for overnight flights, and catching silent warnings and vector recycling drift in airport weather."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 22
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(rlang)
+library(testthat)
+library(vctrs)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 22: Debugging](https://adv-r.hadley.nz/debugging.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn a four-step scientific workflow for finding and fixing bugs using call stacks, lazy-evaluation trees, interactive debuggers, condition escalators, and automated regression tests.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `debugging`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Debugging"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named debugging. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Debugging\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Finding the root cause of a problem is always challenging because if a bug were obvious, you would have avoided it in the first place. Instead of writing one large function all at once, working interactively on small pieces in `analysis.qmd` lets you spot most mistakes before you ever need a debugger.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[lobstr](https://lobstr.r-lib.org/)**, **[rlang](https://rlang.r-lib.org/)**, **[testthat](https://testthat.r-lib.org/)**, and **[vctrs](https://vctrs.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, rlang, testthat, and vctrs, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(rlang)
+library(testthat)
+library(vctrs)
+```
+
+###
+
+Norm Matloff describes finding a bug as confirming the many things that you believe are true until you find one which is not true. Here **lobstr** and **rlang** expose call trees, **testthat** locks in fixes with automated checks, and **vctrs** enforces strict size invariants on real **nycflights13** tables.
+
+## Locating and fixing errors
+
+Chapter 22 organizes debugging into four steps: search for the error message, make the failure repeatable on minimal inputs, locate where it happens in the call stack, and fix it with automated tests. This topic traces nested and lazy call trees and applies all four steps to departure clock times in `flights`, uncovering why naive clock arithmetic turns late-evening delays negative.
+
+### Exercise 1
+
+Start a new chunk that defines the chapter's four nested functions `f <- function(a) g(a)`, `g <- function(b) h(b)`, `h <- function(c) i(c)`, and `i <- function(d)`, where `i()` calls `abort("`d` must be numeric")` if `!is.numeric(d)` and otherwise returns `d + 10`. Capture and print the backtrace of `f("a")` with `tryCatch(f("a"), error = \(e) e$trace)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines the chapter's four nested functions f <- function(a) g(a), g <- function(b) h(b), h <- function(c) i(c), and i <- function(d), where i() calls abort(\"`d` must be numeric\") if !is.numeric(d) and otherwise returns d + 10. Capture and print the backtrace of f(\"a\") with tryCatch(f(\"a\"), error = \\(e) e$trace). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-1-answer
+#| echo: true
+f <- function(a) g(a)
+g <- function(b) h(b)
+h <- function(c) i(c)
+i <- function(d) {
+  if (!is.numeric(d)) {
+    abort("`d` must be numeric")
+  }
+  d + 10
+}
+
+tryCatch(f("a"), error = \(e) e$trace)
+```
+
+###
+
+Base R's `traceback()` prints the sequence of calls from bottom to top, whereas **rlang** backtraces and `recover()` number frames from top to bottom with indentation to show the call hierarchy. Following the indented chain `f("a")` → `g(a)` → `h(b)` → `i(c)` pinpoints `i()` as the frame that rejected `"a"`.
+
+### Exercise 2
+
+One drawback to `traceback()` is that it always linearizes the call tree, which becomes confusing when lazy evaluation delays an argument until deep inside another function. Start a new chunk that defines `j <- function() k()` and `k <- function() abort("Oops!")`, then prints `tryCatch(f(j()), error = \(e) e$trace)` alongside a direct call-stack tree `f_cst(j_cst())` where `f_cst <- function(a) g_cst(a)`, `g_cst <- function(b) b`, `j_cst <- function() k_cst()`, and `k_cst <- function() cst()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-2
+#| echo: false
+learnr2::question(
+  "One drawback to traceback() is that it always linearizes the call tree, which becomes confusing when lazy evaluation delays an argument until deep inside another function. Start a new chunk that defines j <- function() k() and k <- function() abort(\"Oops!\"), then prints tryCatch(f(j()), error = \\(e) e$trace) alongside a direct call-stack tree f_cst(j_cst()) where f_cst <- function(a) g_cst(a), g_cst <- function(b) b, j_cst <- function() k_cst(), and k_cst <- function() cst(). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-2-answer
+#| echo: true
+j <- function() k()
+k <- function() abort("Oops!")
+tryCatch(f(j()), error = \(e) e$trace)
+
+f_cst <- function(a) g_cst(a)
+g_cst <- function(b) b
+j_cst <- function() k_cst()
+k_cst <- function() cst()
+f_cst(j_cst())
+```
+
+###
+
+In `f(j())`, R does not evaluate `j()` until `i()` touches `d` inside `is.numeric(d)`. Both `e$trace` and `cst()` from **lobstr** split the stack into two sibling branches (`f` → `g` → `h` → `i` and `j` → `k`), showing immediately that `j()` was passed into `f()` rather than called by `i()`.
+
+### Exercise 3
+
+Now build a four-function stack to compute departure delays in minutes from `HHMM` integers like `517` (5:17 AM) in `flights`: `check_hhmm(x)` stops with `stop("`x` must be valid 24-hour HHMM (0000 to 2359)", call. = FALSE)` if `any(x %/% 100 > 23 | x %% 100 > 59, na.rm = TRUE)`, `hhmm_to_min(x)` validates `x` and returns `(x %/% 100) * 60 + (x %% 100)`, `compute_delay(dep, sched)` returns `hhmm_to_min(dep) - hhmm_to_min(sched)`, and `summarize_delays(df)` filters `!is.na(dep_time), !is.na(dep_delay)` and mutates `calc_delay = compute_delay(dep_time, sched_dep_time)` using **[dplyr](https://dplyr.tidyverse.org/)**. Catch the error from `summarize_delays(flights)` with `tryCatch(withCallingHandlers(summarize_delays(flights), error = cnd_entrace), error = \(e) list(message = conditionMessage(e), trace = e$trace))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-3
+#| echo: false
+learnr2::question(
+  "Now build a four-function stack to compute departure delays in minutes from HHMM integers like 517 (5:17 AM) in flights: check_hhmm(x) stops with stop(\"`x` must be valid 24-hour HHMM (0000 to 2359)\", call. = FALSE) if any(x %/% 100 > 23 | x %% 100 > 59, na.rm = TRUE), hhmm_to_min(x) validates x and returns (x %/% 100) * 60 + (x %% 100), compute_delay(dep, sched) returns hhmm_to_min(dep) - hhmm_to_min(sched), and summarize_delays(df) filters !is.na(dep_time), !is.na(dep_delay) and mutates calc_delay = compute_delay(dep_time, sched_dep_time) using dplyr. Catch the error from summarize_delays(flights) with tryCatch(withCallingHandlers(summarize_delays(flights), error = cnd_entrace), error = \\(e) list(message = conditionMessage(e), trace = e$trace)). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-3-answer
+#| echo: true
+check_hhmm <- function(x) {
+  if (any(x %/% 100 > 23 | x %% 100 > 59, na.rm = TRUE)) {
+    stop("`x` must be valid 24-hour HHMM (0000 to 2359)", call. = FALSE)
+  }
+  x
+}
+
+hhmm_to_min <- function(x) {
+  x <- check_hhmm(x)
+  (x %/% 100) * 60 + (x %% 100)
+}
+
+compute_delay <- function(dep, sched) {
+  hhmm_to_min(dep) - hhmm_to_min(sched)
+}
+
+summarize_delays <- function(df) {
+  df |>
+    filter(!is.na(dep_time), !is.na(dep_delay)) |>
+    mutate(calc_delay = compute_delay(dep_time, sched_dep_time)) |>
+    summarize(mean_calc = mean(calc_delay), .by = hour)
+}
+
+tryCatch(
+  withCallingHandlers(summarize_delays(flights), error = cnd_entrace),
+  error = \(e) list(message = conditionMessage(e), trace = e$trace)
+)
+```
+
+###
+
+When you see an unfamiliar error message in the wild, start by googling it after stripping out variable names and values specific to your code. Here the backtrace points straight to `compute_delay(dep_time, sched_dep_time)` → `hhmm_to_min(dep)` → `check_hhmm(x)`, revealing that `dep_time` rather than `sched_dep_time` violated the `0000` to `2359` check.
+
+### Exercise 4
+
+To find the root cause quickly, make the failure repeatable on minimal data and note which inputs do and do not trigger the error. Start a new chunk that filters `!is.na(dep_time)` in `flights`, counts how many rows violate `0000` to `2359` in `dep_time` versus `sched_dep_time`, lists the distinct offending `dep_time` values, and reproduces the exact error on the two-element vector `c(517L, 2400L)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-4
+#| echo: false
+learnr2::question(
+  "To find the root cause quickly, make the failure repeatable on minimal data and note which inputs do and do not trigger the error. Start a new chunk that filters !is.na(dep_time) in flights, counts how many rows violate 0000 to 2359 in dep_time versus sched_dep_time, lists the distinct offending dep_time values, and reproduces the exact error on the two-element vector c(517L, 2400L). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-4-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time)) |>
+  summarize(
+    bad_dep = sum(dep_time %/% 100 > 23 | dep_time %% 100 > 59),
+    bad_sched = sum(sched_dep_time %/% 100 > 23 | sched_dep_time %% 100 > 59),
+    offending_values = paste(
+      unique(dep_time[dep_time %/% 100 > 23 | dep_time %% 100 > 59]),
+      collapse = ", "
+    )
+  )
+
+tryCatch(hhmm_to_min(c(517L, 2400L)), error = conditionMessage)
+```
+
+###
+
+When an error needs interactive exploration in the R Terminal, inserting `browser()` (or conditional `if (any(x > 2359, na.rm = TRUE)) browser()`) opens the `Browse[1]>` prompt where `n` steps to the next statement, `s` steps into a call, `f` finishes a loop or function, `c` continues, `where` prints active frames, and `Q` quits. Shrinking 336,776 flights to `c(517L, 2400L)` shows that `sched_dep_time` has 0 violations while `dep_time` encodes midnight as `2400` in 29 flights.
+
+### Exercise 5
+
+Update `check_hhmm()` to allow `2400` alongside `0000` to `2359` (and `NA`), update `hhmm_to_min()` to replace `2400` with `0` via `if_else(x == 2400, 0, x)` before converting to minutes, and verify both with a `test_that()` block from **testthat** testing `c(0, 517, 2359, 2400, NA)` and confirming that `2500` and `1260` still error. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-5
+#| echo: false
+learnr2::question(
+  "Update check_hhmm() to allow 2400 alongside 0000 to 2359 (and NA), update hhmm_to_min() to replace 2400 with 0 via if_else(x == 2400, 0, x) before converting to minutes, and verify both with a test_that() block from testthat testing c(0, 517, 2359, 2400, NA) and confirming that 2500 and 1260 still error. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-5-answer
+#| echo: true
+check_hhmm <- function(x) {
+  valid <- is.na(x) | x == 2400 | (x >= 0 & x %/% 100 <= 23 & x %% 100 <= 59)
+  if (!all(valid)) {
+    stop("`x` must be valid HHMM (0000 to 2400)", call. = FALSE)
+  }
+  x
+}
+
+hhmm_to_min <- function(x) {
+  x <- check_hhmm(x)
+  x <- if_else(x == 2400, 0, x)
+  (x %/% 100) * 60 + (x %% 100)
+}
+
+test_that("hhmm_to_min converts midnight 2400 to 0 and rejects invalid HHMM", {
+  expect_equal(hhmm_to_min(c(0, 517, 2359, 2400, NA)), c(0, 317, 1439, 0, NA))
+  expect_error(hhmm_to_min(2500), "valid HHMM")
+  expect_error(hhmm_to_min(1260), "valid HHMM")
+})
+```
+
+###
+
+Automated tests ensure both that you have fixed the bug and that you have not broken nearby valid behavior like `0`, `517`, `2359`, or `NA`. When you cannot edit a function's source directly in an interactive session, `debugonce()` browse-pauses its next call, `options(error = recover)` lets you enter any frame on error until reset with `options(error = NULL)`, and `trace()` injects code at a chosen step until cleared with `untrace()`.
+
+### Exercise 6
+
+Just because `compute_delay()` now runs without throwing an error does not mean its results are right. Start a new chunk that filters `!is.na(dep_time), !is.na(dep_delay)` in `flights`, computes `calc_delay = compute_delay(dep_time, sched_dep_time)`, and summarizes `flights_checked = n()`, `mismatches = sum(calc_delay != dep_delay)`, `min_offset = min(calc_delay - dep_delay)`, and `max_offset = max(calc_delay - dep_delay)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-6
+#| echo: false
+learnr2::question(
+  "Just because compute_delay() now runs without throwing an error does not mean its results are right. Start a new chunk that filters !is.na(dep_time), !is.na(dep_delay) in flights, computes calc_delay = compute_delay(dep_time, sched_dep_time), and summarizes flights_checked = n(), mismatches = sum(calc_delay != dep_delay), min_offset = min(calc_delay - dep_delay), and max_offset = max(calc_delay - dep_delay). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-6-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(calc_delay = compute_delay(dep_time, sched_dep_time)) |>
+  summarize(
+    flights_checked = n(),
+    mismatches = sum(calc_delay != dep_delay),
+    min_offset = min(calc_delay - dep_delay),
+    max_offset = max(calc_delay - dep_delay)
+  )
+```
+
+###
+
+Across all 328,521 non-cancelled flights, 1,236 disagreements remain, and every mismatch is off by `-1440` minutes (one full 24-hour day). Flights scheduled before midnight that departed after midnight have a smaller clock number in `dep_time` than in `sched_dep_time`, so same-day subtraction understates their delay by 1,440 minutes.
+
+### Exercise 7
+
+Adopt the scientific method rather than guessing a threshold by intuition. Test the intuitive hypothesis that overnight wrap-arounds always have `raw_diff < -720` (more than 12 hours negative): filter `!is.na(dep_time), !is.na(dep_delay)`, compute `raw_diff = compute_delay(dep_time, sched_dep_time)` and `wrap_720 = if_else(raw_diff < -720, raw_diff + 1440, raw_diff)`, keep rows where `wrap_720 != dep_delay`, and display the first 6 rows of `month`, `day`, `carrier`, `flight`, `sched_dep_time`, `dep_time`, `dep_delay`, and `raw_diff`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-7
+#| echo: false
+learnr2::question(
+  "Adopt the scientific method rather than guessing a threshold by intuition. Test the intuitive hypothesis that overnight wrap-arounds always have raw_diff < -720 (more than 12 hours negative): filter !is.na(dep_time), !is.na(dep_delay), compute raw_diff = compute_delay(dep_time, sched_dep_time) and wrap_720 = if_else(raw_diff < -720, raw_diff + 1440, raw_diff), keep rows where wrap_720 != dep_delay, and display the first 6 rows of month, day, carrier, flight, sched_dep_time, dep_time, dep_delay, and raw_diff. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-7-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    raw_diff = compute_delay(dep_time, sched_dep_time),
+    wrap_720 = if_else(raw_diff < -720, raw_diff + 1440, raw_diff)
+  ) |>
+  filter(wrap_720 != dep_delay) |>
+  select(month, day, carrier, flight, sched_dep_time, dep_time, dep_delay, raw_diff) |>
+  slice_head(n = 6)
+```
+
+###
+
+Relying on intuition ("overnight flights must be at least 12 hours negative, so check `< -720`") misses 24 severely delayed flights, including Hawaiian Airlines Flight 51 on January 9 (`sched_dep_time = 900`, `dep_time = 641` the next morning, `dep_delay = 1301` minutes, where `raw_diff` is `-139`). Generating a hypothesis, testing it against all rows, and inspecting the counterexamples saves you from shipping a partial fix.
+
+### Exercise 8
+
+Check `min(flights$dep_delay, na.rm = TRUE)` to find the earliest true departure in 2013, update `compute_delay()` to add `1440` whenever `raw_diff < -60`, and write a `test_that()` suite verifying three edge cases (`c(517, 15, 641)` vs `c(530, 2359, 900)`) plus zero mismatches across all 328,521 non-cancelled rows of `flights`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-8
+#| echo: false
+learnr2::question(
+  "Check min(flights$dep_delay, na.rm = TRUE) to find the earliest true departure in 2013, update compute_delay() to add 1440 whenever raw_diff < -60, and write a test_that() suite verifying three edge cases (c(517, 15, 641) vs c(530, 2359, 900)) plus zero mismatches across all 328,521 non-cancelled rows of flights. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-8-answer
+#| echo: true
+min(flights$dep_delay, na.rm = TRUE)
+
+compute_delay <- function(dep, sched) {
+  raw_diff <- hhmm_to_min(dep) - hhmm_to_min(sched)
+  if_else(raw_diff < -60, raw_diff + 1440, raw_diff)
+}
+
+test_that("compute_delay handles midnight wrap-arounds across all 328,521 flights", {
+  expect_equal(compute_delay(c(517, 15, 641), c(530, 2359, 900)), c(-13, 16, 1301))
+  checked <- flights |> filter(!is.na(dep_time), !is.na(dep_delay))
+  expect_equal(compute_delay(checked$dep_time, checked$sched_dep_time), checked$dep_delay)
+})
+```
+
+###
+
+No flight in 2013 left more than 43 minutes early (`-43`), so wrapping at `-60` separates genuine early departures from next-day departures cleanly and matches all 328,521 recorded delays without a single discrepancy. Pairing unit cases (`-13`, `16`, and `1301`) with a full-dataset check turns that domain insight into a permanent regression guard.
+
+### Exercise 9
+
+Measure what happens when an analyst drops negative clock differences (`raw_diff >= -60`) instead of fixing the midnight wrap-around. Start a new chunk that filters `!is.na(dep_time), !is.na(dep_delay)`, computes `raw_diff = hhmm_to_min(dep_time) - hhmm_to_min(sched_dep_time)`, summarizes `n = n()`, `overnight_pct = round(mean(raw_diff < -60) * 100, 1)`, `all_flights = round(mean(dep_delay), 1)`, and `same_day_only = round(mean(dep_delay[raw_diff >= -60]), 1)` `.by = hour`, sorts by `hour`, and prints hours `17` through `23`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-9
+#| echo: false
+learnr2::question(
+  "Measure what happens when an analyst drops negative clock differences (raw_diff >= -60) instead of fixing the midnight wrap-around. Start a new chunk that filters !is.na(dep_time), !is.na(dep_delay), computes raw_diff = hhmm_to_min(dep_time) - hhmm_to_min(sched_dep_time), summarizes n = n(), overnight_pct = round(mean(raw_diff < -60) * 100, 1), all_flights = round(mean(dep_delay), 1), and same_day_only = round(mean(dep_delay[raw_diff >= -60]), 1) .by = hour, sorts by hour, and prints hours 17 through 23. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-9-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(raw_diff = hhmm_to_min(dep_time) - hhmm_to_min(sched_dep_time)) |>
+  summarize(
+    n = n(),
+    overnight_pct = round(mean(raw_diff < -60) * 100, 1),
+    all_flights = round(mean(dep_delay), 1),
+    same_day_only = round(mean(dep_delay[raw_diff >= -60]), 1),
+    .by = hour
+  ) |>
+  arrange(hour) |>
+  filter(hour >= 17)
+```
+
+###
+
+At 7 PM (`hour == 19`), average departure delay peaks at 24.8 minutes and only 0.4% of flights spill past midnight. By 11 PM (`hour == 23`), 40.0% of the 1,048 flights depart after midnight, so discarding negative clock differences erases the delayed flights and flips a +14.0-minute average delay into an apparent -3.1-minute early departure.
+
+### Exercise 10
+
+Pipe all scheduled hours (`5` to `23`) of unrounded `all_flights = mean(dep_delay)` and `same_day_only = mean(dep_delay[raw_diff >= -60])` through `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** and into **[ggplot2](https://ggplot2.tidyverse.org/)** to plot mean delay on the y-axis against `hour` on the x-axis with `geom_line()`, colored by `subset`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: locating-and-fixing-errors-10
+#| echo: false
+learnr2::question(
+  "Pipe all scheduled hours (5 to 23) of unrounded all_flights = mean(dep_delay) and same_day_only = mean(dep_delay[raw_diff >= -60]) through pivot_longer() from tidyr and into ggplot2 to plot mean delay on the y-axis against hour on the x-axis with geom_line(), colored by subset. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-10-answer
+#| echo: true
+#| fig-alt: "Line chart of mean departure delay in minutes from scheduled hour 5 to 23 for all_flights and same_day_only. Both lines climb together from near 1 minute at hour 5 to above 24 minutes at hour 19, then diverge sharply after hour 20 as same_day_only plunges below zero to -3.1 minutes at hour 23 while all_flights stays at 14.0 minutes."
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(raw_diff = hhmm_to_min(dep_time) - hhmm_to_min(sched_dep_time)) |>
+  summarize(
+    all_flights = mean(dep_delay),
+    same_day_only = mean(dep_delay[raw_diff >= -60]),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(all_flights, same_day_only),
+    names_to = "subset",
+    values_to = "mean_delay"
+  ) |>
+  ggplot(aes(x = hour, y = mean_delay, color = subset)) +
+  geom_line()
+```
+
+###
+
+From 5 AM through 5 PM the two curves are nearly indistinguishable because almost every delayed plane still takes off before midnight. After 8 PM the curves split apart, exposing a survivorship bug that only surfaces at the right edge of the clock.
+
+### Exercise 11
+
+Improve the plot. Add a dashed horizontal line at `0` with `geom_hline()`, add points at each hour with `geom_point()`, label the x-axis with readable clock times (`6 AM`, `9 AM`, `12 PM`, `3 PM`, `6 PM`, `9 PM`, `11 PM`), format the y-axis in minutes with `scales::label_number(suffix = " min")` from **[scales](https://scales.r-lib.org/)**, label the series `"All flights"` and `"Same-day departures only"`, and give the plot a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: locating-and-fixing-errors-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dashed horizontal line at 0 with geom_hline(), add points at each hour with geom_point(), label the x-axis with readable clock times (6 AM, 9 AM, 12 PM, 3 PM, 6 PM, 9 PM, 11 PM), format the y-axis in minutes with scales::label_number(suffix = \" min\") from scales, label the series \"All flights\" and \"Same-day departures only\", and give the plot a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: locating-and-fixing-errors-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart of mean departure delay by scheduled departure hour at New York City airports in 2013, comparing All flights against Same-day departures only across 5 AM to 11 PM with a dashed zero line. All flights peaks at 24.8 min at 7 PM and ends at 14.0 min at 11 PM, whereas dropping the 1,236 overnight departures pulls the 11 PM average below zero to -3.1 min."
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(raw_diff = hhmm_to_min(dep_time) - hhmm_to_min(sched_dep_time)) |>
+  summarize(
+    all_flights = mean(dep_delay),
+    same_day_only = mean(dep_delay[raw_diff >= -60]),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(all_flights, same_day_only),
+    names_to = "subset",
+    values_to = "mean_delay"
+  ) |>
+  ggplot(aes(x = hour, y = mean_delay, color = subset)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(6, 9, 12, 15, 18, 21, 23),
+    labels = c("6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM", "11 PM")
+  ) +
+  scale_y_continuous(labels = scales::label_number(suffix = " min")) +
+  scale_color_discrete(
+    breaks = c("all_flights", "same_day_only"),
+    labels = c("All flights", "Same-day departures only")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Departure Delay by Scheduled Hour at NYC Airports",
+    subtitle = "Dropping 1,236 flights delayed past midnight makes 11 PM departures\nlook 3.1 min early instead of 14.0 min late",
+    x = "Scheduled departure hour",
+    y = "Mean departure delay",
+    color = NULL,
+    caption = "Source: nycflights13 package (328,521 non-cancelled flights, 2013)"
+  )
+```
+
+###
+
+The dashed zero line highlights the impossibility of the unfixed curve: commercial flights scheduled at 11 PM did not leave early on average, 40.0% of them simply crossed midnight into the next calendar day. Fixing both the `2400` encoding error and the `-1440` midnight wrap-around preserves the true evening delay profile.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Debug HHMM midnight encoding and overnight flight delays
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: locating-and-fixing-errors-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Debug HHMM midnight encoding and overnight flight delays In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c4e2a1 (HEAD -> main, origin/main) Debug HHMM midnight encoding and overnight flight delays
+a83d0f7 Add package setup chunk
+2f61b4c Initial commit
+```
+
+###
+
+Recording verified fixes and their `test_that()` checks in version control gives you a clean baseline before tackling silent failures that throw no error at all.
+
+## Non-interactive and non-error failures
+
+Debugging is hardest when code runs non-interactively in an automated pipeline or fails without throwing an error: propagating `NA` silently, emitting an unexpected message or coercion warning, or recycling a mismatched vector across missing rows. This topic converts quiet messages, warnings, and recycling drift on `weather` into loud, testable errors and uncovers how 165 missing airport-hours fabricate a fivefold diurnal temperature wave.
+
+### Exercise 1
+
+Start a new chunk that summarizes `n_rows = n()`, `mean_temp = mean(temp)`, and `na_temp = sum(is.na(temp))` on `weather`, and then filters `is.na(temp)` selecting `origin`, `time_hour`, `temp`, `dewp`, `humid`, and `wind_speed`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that summarizes n_rows = n(), mean_temp = mean(temp), and na_temp = sum(is.na(temp)) on weather, and then filters is.na(temp) selecting origin, time_hour, temp, dewp, humid, and wind_speed. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-1-answer
+#| echo: true
+weather |>
+  summarize(
+    n_rows = n(),
+    mean_temp = mean(temp),
+    na_temp = sum(is.na(temp))
+  )
+
+weather |>
+  filter(is.na(temp)) |>
+  select(origin, time_hour, temp, dewp, humid, wind_speed)
+```
+
+###
+
+A single Newark (`EWR`) sensor dropout at `2013-08-22 09:00:00` turns `mean(temp)` across all 26,115 hourly rows into `NA` with no error, warning, or message. Confirming what you assume about your inputs (`sum(is.na(temp)) == 0`) exposes silent `NA` propagation at the source rather than downstream.
+
+### Exercise 2
+
+When code runs non-interactively in a batch job or Quarto render and you cannot open `browser()`, print debugging inserts coarse-grained `cat()` markers to log row and `NA` counts at each stage. Start a new chunk that defines `summarize_airport_temp(df)`, prints `"Step 1: rows ="` and `"missing temp ="` with `cat()`, filters `!is.na(temp)`, prints `"Step 2: clean rows ="`, returns `mean_temp = round(mean(temp), 1)` `.by = origin` sorted by `origin`, and calls `summarize_airport_temp(weather)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-2
+#| echo: false
+learnr2::question(
+  "When code runs non-interactively in a batch job or Quarto render and you cannot open browser(), print debugging inserts coarse-grained cat() markers to log row and NA counts at each stage. Start a new chunk that defines summarize_airport_temp(df), prints \"Step 1: rows =\" and \"missing temp =\" with cat(), filters !is.na(temp), prints \"Step 2: clean rows =\", returns mean_temp = round(mean(temp), 1) .by = origin sorted by origin, and calls summarize_airport_temp(weather). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-2-answer
+#| echo: true
+summarize_airport_temp <- function(df) {
+  cat("Step 1: rows =", nrow(df), "| missing temp =", sum(is.na(df$temp)), "\n")
+  clean <- df |> filter(!is.na(temp))
+  cat("Step 2: clean rows =", nrow(clean), "\n")
+  clean |>
+    summarize(mean_temp = round(mean(temp), 1), .by = origin) |>
+    arrange(origin)
+}
+
+summarize_airport_temp(weather)
+```
+
+###
+
+Print debugging is slow and primitive, yet it always works when a pipeline fails only in a fresh session due to a different global environment, working directory, `PATH`, or `R_LIBS` (which **[callr](https://callr.r-lib.org/)** can test via `callr::r()`). For post-mortem inspection of a batch crash, `options(error = dump_and_quit)` calling `dump.frames(to.file = TRUE)` saves `last.dump.rda` so you can later run `load("last.dump.rda")` and `debugger()` interactively, while inside **[knitr](https://yihui.org/knitr/)** documents setting `options(rlang_trace_top_env = rlang::current_env())` trims **knitr**'s own frames from `trace_back()`.
+
+### Exercise 3
+
+A function may also generate an unexpected message whose origin is buried inside helpers. Build `hourly_ref` with `weather |> summarize(base_temp = mean(temp, na.rm = TRUE), .by = hour) |> arrange(hour)`, define `attach_baseline_noisy <- function(df) left_join(df, hourly_ref)` (omitting `by`), and escalate its message into an error with a full backtrace using `withCallingHandlers(..., message = \(cnd) abort(conditionMessage(cnd), parent = cnd))` inside `tryCatch(..., error = \(e) list(message = conditionMessage(e), trace = e$trace))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-3
+#| echo: false
+learnr2::question(
+  "A function may also generate an unexpected message whose origin is buried inside helpers. Build hourly_ref with weather |> summarize(base_temp = mean(temp, na.rm = TRUE), .by = hour) |> arrange(hour), define attach_baseline_noisy <- function(df) left_join(df, hourly_ref) (omitting by), and escalate its message into an error with a full backtrace using withCallingHandlers(..., message = \\(cnd) abort(conditionMessage(cnd), parent = cnd)) inside tryCatch(..., error = \\(e) list(message = conditionMessage(e), trace = e$trace)). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-3-answer
+#| echo: true
+hourly_ref <- weather |>
+  summarize(base_temp = mean(temp, na.rm = TRUE), .by = hour) |>
+  arrange(hour)
+
+attach_baseline_noisy <- function(df) {
+  left_join(df, hourly_ref)
+}
+
+tryCatch(
+  withCallingHandlers(
+    attach_baseline_noisy(weather),
+    message = \(cnd) abort(conditionMessage(cnd), parent = cnd)
+  ),
+  error = \(e) list(message = conditionMessage(e), trace = e$trace)
+)
+```
+
+###
+
+Escalating `message` conditions with `withCallingHandlers()` and `abort()` captures the exact call stack at the moment `inform()` fired, pointing straight to `attach_baseline_noisy()` calling `left_join(df, hourly_ref)` without an explicit `by = "hour"`. Making join keys explicit silences the message and prevents accidental multi-column joins when schemas change.
+
+### Exercise 4
+
+The easiest way to track down an unexpected warning is to convert warnings into errors with `options(warn = 2)` and inspect the call stack. Write `strict_warnings(expr)` that saves `old <- options(warn = 2)`, restores it via `on.exit(options(old), add = TRUE)`, and wraps `expr` in `withCallingHandlers(expr, error = \(cnd) abort(conditionMessage(cnd), parent = cnd))`. Define `parse_metar_temp <- function(x) as.numeric(x)` and run `strict_warnings(parse_metar_temp(c("39.02", "M", "37.94")))` inside `tryCatch(..., error = \(e) list(message = conditionMessage(e), trace = e$trace))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-4
+#| echo: false
+learnr2::question(
+  "The easiest way to track down an unexpected warning is to convert warnings into errors with options(warn = 2) and inspect the call stack. Write strict_warnings(expr) that saves old <- options(warn = 2), restores it via on.exit(options(old), add = TRUE), and wraps expr in withCallingHandlers(expr, error = \\(cnd) abort(conditionMessage(cnd), parent = cnd)). Define parse_metar_temp <- function(x) as.numeric(x) and run strict_warnings(parse_metar_temp(c(\"39.02\", \"M\", \"37.94\"))) inside tryCatch(..., error = \\(e) list(message = conditionMessage(e), trace = e$trace)). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-4-answer
+#| echo: true
+strict_warnings <- function(expr) {
+  old <- options(warn = 2)
+  on.exit(options(old), add = TRUE)
+  withCallingHandlers(
+    expr,
+    error = \(cnd) abort(conditionMessage(cnd), parent = cnd)
+  )
+}
+
+parse_metar_temp <- function(x) {
+  as.numeric(x)
+}
+
+tryCatch(
+  strict_warnings(parse_metar_temp(c("39.02", "M", "37.94"))),
+  error = \(e) list(message = conditionMessage(e), trace = e$trace)
+)
+```
+
+###
+
+Notice the extra calls at the bottom of the trace: `.signalSimpleWarning()`, `withRestarts()`, `withOneRestart()`, and `doWithOneRestart()`. Ignore those internal R frames, which exist only to turn the warning into an error right inside `parse_metar_temp()`.
+
+### Exercise 5
+
+Raw aviation `METAR` weather strings mark missing sensors with `"M"`, whereas malformed strings like `"39.0F"` carry unstripped unit text. Update `parse_metar_temp(x)` to trim whitespace with `str_trim()` from **[stringr](https://stringr.tidyverse.org/)** and convert `"M"` to `NA` with `na_if()` before `as.numeric()`, then verify with `test_that()` under `strict_warnings()` that `c("39.02", " M ", "37.94")` parses cleanly while `"39.0F"` throws an error. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-5
+#| echo: false
+learnr2::question(
+  "Raw aviation METAR weather strings mark missing sensors with \"M\", whereas malformed strings like \"39.0F\" carry unstripped unit text. Update parse_metar_temp(x) to trim whitespace with str_trim() from stringr and convert \"M\" to NA with na_if() before as.numeric(), then verify with test_that() under strict_warnings() that c(\"39.02\", \" M \", \"37.94\") parses cleanly while \"39.0F\" throws an error. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-5-answer
+#| echo: true
+parse_metar_temp <- function(x) {
+  x <- na_if(str_trim(x), "M")
+  as.numeric(x)
+}
+
+test_that("parse_metar_temp accepts M tokens cleanly and rejects malformed units", {
+  expect_equal(
+    strict_warnings(parse_metar_temp(c("39.02", " M ", "37.94"))),
+    c(39.02, NA, 37.94)
+  )
+  expect_error(strict_warnings(parse_metar_temp("39.0F")), "coercion")
+})
+```
+
+###
+
+Handling documented sentinel codes explicitly before `as.numeric()` lets `strict_warnings()` stay enabled, so genuine parsing bugs like `"39.0F"` halt execution instead of silently becoming `NA`.
+
+### Exercise 6
+
+Now test a subtle data-pipeline bug on `weather`: subtracting the 24-element vector `hourly_ref$base_temp` directly inside `mutate(diff_f = temp - hourly_ref$base_temp)`, assuming `weather` has 24 consecutive hourly rows per day. Run `strict_warnings(weather |> mutate(diff_f = temp - hourly_ref$base_temp))` inside `tryCatch(..., error = conditionMessage)` and print the message. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-6
+#| echo: false
+learnr2::question(
+  "Now test a subtle data-pipeline bug on weather: subtracting the 24-element vector hourly_ref$base_temp directly inside mutate(diff_f = temp - hourly_ref$base_temp), assuming weather has 24 consecutive hourly rows per day. Run strict_warnings(weather |> mutate(diff_f = temp - hourly_ref$base_temp)) inside tryCatch(..., error = conditionMessage) and print the message. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-6-answer
+#| echo: true
+tryCatch(
+  strict_warnings(weather |> mutate(diff_f = temp - hourly_ref$base_temp)),
+  error = conditionMessage
+)
+```
+
+###
+
+Without `strict_warnings()`, `temp - hourly_ref$base_temp` succeeds and returns 26,115 numbers while printing a quiet warning (`longer object length is not a multiple of shorter object length`) that `#| warning: false` or a batch log easily hides. Escalating warnings to errors stops the pipeline the instant `nrow(weather)` turns out not to be a multiple of 24.
+
+### Exercise 7
+
+Diagnose why `nrow(weather)` is not a multiple of 24. Start a new chunk that counts `observed_hours` per `origin` in `weather`, adds `expected_hours = 365L * 24L` and `missing_hours = expected_hours - observed_hours`, and also displays `slice_head(weather, n = 3)` selecting `origin`, `year`, `month`, `day`, and `hour`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-7
+#| echo: false
+learnr2::question(
+  "Diagnose why nrow(weather) is not a multiple of 24. Start a new chunk that counts observed_hours per origin in weather, adds expected_hours = 365L * 24L and missing_hours = expected_hours - observed_hours, and also displays slice_head(weather, n = 3) selecting origin, year, month, day, and hour. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-7-answer
+#| echo: true
+weather |>
+  count(origin, name = "observed_hours") |>
+  mutate(
+    expected_hours = 365L * 24L,
+    missing_hours = expected_hours - observed_hours
+  )
+
+weather |>
+  select(origin, year, month, day, hour) |>
+  slice_head(n = 3)
+```
+
+###
+
+Instead of `8,760` hours per airport (`26,280` total), `weather` is missing 57 hours at `EWR` and 54 each at `JFK` and `LGA` (165 missing hours in all, leaving `26,115` rows). Worse still, `hour == 0` on January 1 is absent from row 1, so positional recycling subtracts midnight's baseline from 1 AM on the very first row and shifts further out of phase at every gap.
+
+### Exercise 8
+
+Even `options(warn = 2)` cannot catch vector recycling when the longer length happens to be an exact multiple of the shorter length. Check `nrow(weather) %% 3`, compute the three-airport mean vector `origin_means`, show that `length(strict_warnings(weather$temp - origin_means))` runs with zero warnings, and then catch the mismatch cleanly with `vec_recycle_common(temp = weather$temp, baseline = origin_means)` from **vctrs** inside `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-8
+#| echo: false
+learnr2::question(
+  "Even options(warn = 2) cannot catch vector recycling when the longer length happens to be an exact multiple of the shorter length. Check nrow(weather) %% 3, compute the three-airport mean vector origin_means, show that length(strict_warnings(weather$temp - origin_means)) runs with zero warnings, and then catch the mismatch cleanly with vec_recycle_common(temp = weather$temp, baseline = origin_means) from vctrs inside tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-8-answer
+#| echo: true
+nrow(weather) %% 3
+
+origin_means <- weather |>
+  summarize(m = mean(temp, na.rm = TRUE), .by = origin) |>
+  pull(m)
+
+length(strict_warnings(weather$temp - origin_means))
+
+tryCatch(
+  vec_recycle_common(temp = weather$temp, baseline = origin_means),
+  error = conditionMessage
+)
+```
+
+###
+
+Because `26,115 / 3` is `8,705` with remainder `0`, base R recycles `origin_means` (`EWR`, `JFK`, `LGA`, `EWR`, ...) across contiguous airport blocks without emitting a single warning. **vctrs** recycles only length-1 scalars (`vec_recycle_common()`), and when a function hangs or crashes R outright instead of returning bad numbers, the chapter advises interrupting to check `traceback()` or building a minimal reproducible example for compiled C/C++ bugs.
+
+### Exercise 9
+
+Quantify how badly the 24-hour recycling bug distorts each airport's hourly temperature profile relative to the New York City average. Start a new chunk that joins `hourly_ref` to `weather` with `left_join(hourly_ref, by = "hour")`, computes `` `Joined by hour` = temp - base_temp `` and `` `Recycled vector` = suppressWarnings(temp - hourly_ref$base_temp) ``, pivots both columns longer, averages `diff_f` `.by = c(origin, hour, method)`, and summarizes `min_diff = round(min(mean_diff), 2)`, `max_diff = round(max(mean_diff), 2)`, and `swing = round(max(mean_diff) - min(mean_diff), 2)` `.by = c(method, origin)` sorted by `method` and `origin`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-9
+#| echo: false
+learnr2::question(
+  "Quantify how badly the 24-hour recycling bug distorts each airport's hourly temperature profile relative to the New York City average. Start a new chunk that joins hourly_ref to weather with left_join(hourly_ref, by = \"hour\"), computes `Joined by hour` = temp - base_temp and `Recycled vector` = suppressWarnings(temp - hourly_ref$base_temp), pivots both columns longer, averages diff_f .by = c(origin, hour, method), and summarizes min_diff = round(min(mean_diff), 2), max_diff = round(max(mean_diff), 2), and swing = round(max(mean_diff) - min(mean_diff), 2) .by = c(method, origin) sorted by method and origin. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-9-answer
+#| echo: true
+weather |>
+  left_join(hourly_ref, by = "hour") |>
+  mutate(
+    `Joined by hour` = temp - base_temp,
+    `Recycled vector` = suppressWarnings(temp - hourly_ref$base_temp)
+  ) |>
+  pivot_longer(
+    c(`Joined by hour`, `Recycled vector`),
+    names_to = "method",
+    values_to = "diff_f"
+  ) |>
+  summarize(mean_diff = mean(diff_f, na.rm = TRUE), .by = c(origin, hour, method)) |>
+  summarize(
+    min_diff = round(min(mean_diff), 2),
+    max_diff = round(max(mean_diff), 2),
+    swing = round(max(mean_diff) - min(mean_diff), 2),
+    .by = c(method, origin)
+  ) |>
+  arrange(method, origin)
+```
+
+###
+
+When properly joined by `hour`, each airport's hourly offset from the three-airport mean spans only 1.73 to 1.82 °F (`JFK` cools to -1.66 °F in the afternoon sea breeze while `LGA` stays +1.22 °F warmer overnight). Recycling the 24-element vector across 165 missing hours fabricates artificial swings of 8.09 to 13.55 °F—over five times wider than the real microclimate signal.
+
+### Exercise 10
+
+Wrap the safe join in `compute_hourly_diff(df, ref)` inside `strict_warnings()` using `left_join(ref, by = "hour")` and `mutate(diff_f = temp - base_temp)`, then write a `test_that()` block confirming that `nrow(res)` equals `nrow(weather)` and every hourly mean of `diff_f` is within `1e-10` of `0`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd", chunk = "Last")`. CP/CR.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-10
+#| echo: false
+learnr2::question(
+  "Wrap the safe join in compute_hourly_diff(df, ref) inside strict_warnings() using left_join(ref, by = \"hour\") and mutate(diff_f = temp - base_temp), then write a test_that() block confirming that nrow(res) equals nrow(weather) and every hourly mean of diff_f is within 1e-10 of 0. Render. In the R Terminal, run show_file(\"analysis.qmd\", chunk = \"Last\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-10-answer
+#| echo: true
+compute_hourly_diff <- function(df, ref) {
+  strict_warnings({
+    df |>
+      left_join(ref, by = "hour") |>
+      mutate(diff_f = temp - base_temp)
+  })
+}
+
+test_that("compute_hourly_diff preserves row count and centers every hour at zero", {
+  res <- compute_hourly_diff(weather, hourly_ref)
+  expect_equal(nrow(res), nrow(weather))
+  hourly_means <- res |> summarize(m = mean(diff_f, na.rm = TRUE), .by = hour)
+  expect_true(all(abs(hourly_means$m) < 1e-10))
+})
+```
+
+###
+
+Testing an invariant of the output (`abs(hourly_means$m) < 1e-10` at every hour) would have caught the recycled-vector bug immediately, because recycled hourly means drift as far as -5.18 °F at 5 AM and +5.16 °F at 2 PM even across all three airports combined.
+
+### Exercise 11
+
+Pipe the airport-by-hour comparison (`Joined by hour` versus `Recycled vector`) into **ggplot2** to plot `mean_diff` against `hour` with `geom_line()`, colored by `origin` and faceted with `facet_wrap(~ method)`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-11
+#| echo: false
+learnr2::question(
+  "Pipe the airport-by-hour comparison (Joined by hour versus Recycled vector) into ggplot2 to plot mean_diff against hour with geom_line(), colored by origin and faceted with facet_wrap(~ method). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-11-answer
+#| echo: true
+#| fig-alt: "Two-panel faceted line chart of mean hourly temperature difference from the NYC hourly average across hours 0 to 23 for EWR, JFK, and LGA. The Joined by hour panel shows subtle microclimate curves within -1.7 to +1.2 degrees, whereas the Recycled vector panel shows large artificial phase-shifted waves swinging from -7.7 to +7.2 degrees."
+weather |>
+  left_join(hourly_ref, by = "hour") |>
+  mutate(
+    `Joined by hour` = temp - base_temp,
+    `Recycled vector` = suppressWarnings(temp - hourly_ref$base_temp)
+  ) |>
+  pivot_longer(
+    c(`Joined by hour`, `Recycled vector`),
+    names_to = "method",
+    values_to = "diff_f"
+  ) |>
+  summarize(mean_diff = mean(diff_f, na.rm = TRUE), .by = c(origin, hour, method)) |>
+  ggplot(aes(x = hour, y = mean_diff, color = origin)) +
+  geom_line() +
+  facet_wrap(~ method)
+```
+
+###
+
+Placing both methods on a shared y-axis shows how dangerous an ignored recycling warning can be: the three smooth, phase-shifted sine waves in `Recycled vector` look plausibly meteorological even though they are pure artifacts of row-count drift.
+
+### Exercise 12
+
+Improve the plot. Add a dashed zero line with `geom_hline()`, add points at each hour with `geom_point()`, label the x-axis with clock times (`12 AM`, `6 AM`, `12 PM`, `6 PM`), format the y-axis with `scales::label_number(suffix = " °F")` from **scales**, label the airports `"Newark (EWR)"`, `"JFK"`, and `"LaGuardia (LGA)"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: non-interactive-and-non-error-failures-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dashed zero line with geom_hline(), add points at each hour with geom_point(), label the x-axis with clock times (12 AM, 6 AM, 12 PM, 6 PM), format the y-axis with scales::label_number(suffix = \" °F\") from scales, label the airports \"Newark (EWR)\", \"JFK\", and \"LaGuardia (LGA)\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: non-interactive-and-non-error-failures-12-answer
+#| echo: true
+#| fig-alt: "Two-panel faceted line and point chart comparing Joined by hour against Recycled vector for hourly temperature differences from the NYC average across 12 AM to 11 PM at Newark (EWR), JFK, and LaGuardia (LGA). Joined by hour stays within -1.66 °F (JFK at 6 PM) to +1.22 °F (LGA at 2 AM), while Recycled vector swings wildly from -7.74 °F to +7.16 °F due to 165 missing hourly observations."
+weather |>
+  left_join(hourly_ref, by = "hour") |>
+  mutate(
+    `Joined by hour` = temp - base_temp,
+    `Recycled vector` = suppressWarnings(temp - hourly_ref$base_temp)
+  ) |>
+  pivot_longer(
+    c(`Joined by hour`, `Recycled vector`),
+    names_to = "method",
+    values_to = "diff_f"
+  ) |>
+  summarize(mean_diff = mean(diff_f, na.rm = TRUE), .by = c(origin, hour, method)) |>
+  ggplot(aes(x = hour, y = mean_diff, color = origin)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.6) +
+  scale_x_continuous(
+    breaks = c(0, 6, 12, 18),
+    labels = c("12 AM", "6 AM", "12 PM", "6 PM")
+  ) +
+  scale_y_continuous(labels = scales::label_number(suffix = " °F")) +
+  scale_color_discrete(
+    breaks = c("EWR", "JFK", "LGA"),
+    labels = c("Newark (EWR)", "JFK", "LaGuardia (LGA)")
+  ) +
+  facet_wrap(~ method) +
+  theme_minimal() +
+  labs(
+    title = "Hourly Temperature Offset from NYC Mean by Alignment Method",
+    subtitle = "Recycling a 24-hour vector across 165 missing rows fabricates ±7.7 °F waves,\nhiding JFK's -1.7 °F afternoon sea breeze and LaGuardia's +1.2 °F warm nights",
+    x = "Hour of day",
+    y = "Difference from NYC hourly mean",
+    color = "Airport",
+    caption = "Source: nycflights13 package, Iowa Environmental Mesonet (26,115 hourly reports, 2013)"
+  )
+```
+
+###
+
+Joining explicitly on `hour` recovers New York City's real coastal meteorology: inland Newark warms to +1.12 °F at 2 PM, coastal JFK cools to -1.66 °F at 6 PM under the Atlantic sea breeze, and urban LaGuardia stays +1.22 °F warmer at 2 AM. Turning warnings into errors with `options(warn = 2)` and locking invariants into `test_that()` prevents silent recycling drift from ever reaching a finished graphic.
+
+## Summary
+
+This tutorial covered [Chapter 22: Debugging](https://adv-r.hadley.nz/debugging.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned a four-step scientific workflow for finding and fixing bugs using call stacks, lazy-evaluation trees, interactive debuggers, condition escalators, and automated regression tests.
+
+To build permanent automated test suites for your own functions and packages, read [Testing Basics](https://r-pkgs.org/testing-basics.html) in *R Packages* by Hadley Wickham and Jennifer Bryan. For programmatic backtrace formatting and condition handling, consult the **rlang** [trace_back() reference](https://rlang.r-lib.org/reference/trace_back.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/debugging/blob/main/analysis.qmd
+```
+
+###
+
+When you still need outside help after isolating a bug, sharing the minimal repeatable example you built in Step 2 with **[reprex](https://reprex.tidyverse.org/)** lets others reproduce and diagnose the failure immediately.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/debugging/
+```
+
+###
+
+Inside `browser()`, pressing Enter repeats the previous stepping command, so setting `options(browserNLdisabled = TRUE)` in your `.Rprofile` prevents accidental extra steps while you inspect state interactively.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "debugging")
+```

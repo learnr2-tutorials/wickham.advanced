@@ -1,0 +1,1548 @@
+---
+title: "Rewriting R Code in C++"
+subtitle: "Scalar and vector functions in Rcpp that catch a May sensor glitch at JFK, and STL containers and C++ loops that outrun R by two orders of magnitude."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 25
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(Rcpp)
+library(bench)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 25: Rewriting R code in C++](https://adv-r.hadley.nz/rcpp.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to compile scalar, vector, and missing-value-safe C++ functions with **[Rcpp](https://www.rcpp.org/)**, use iterators, algorithms, and containers from the C++ Standard Template Library, and benchmark compiled loops against R loops and vectorised R code with **[bench](https://bench.r-lib.org/)**.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `rcpp`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Rewriting R Code in C++"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named rcpp. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Rewriting R Code in C++\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Sometimes R code just is not fast enough even after profiling, and **Rcpp** provides a clean, approachable API that connects C++ to R without exposing R's complex C internals. Typical bottlenecks that C++ addresses include loops where each iteration depends on previous ones, functions called millions of times, and problems that require data structures R does not provide.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **Rcpp**, and **bench**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, Rcpp, and bench, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(Rcpp)
+library(bench)
+```
+
+###
+
+Compiled C++ functions created in an R session cannot be saved in `.RData` and reloaded later, so keeping your C++ source inside `analysis.qmd` builds fresh machine code whenever the document renders. Alongside **Rcpp** and **bench**, **nycflights13** supplies 26,115 hourly airport weather records and 336,776 flights to test our compiled functions on real data.
+
+## Scalar and vector functions
+
+In C++, you declare the type of every input and output explicitly, end every statement with a semicolon, and index vectors starting at `0` rather than `1`. This topic compiles scalar, vector, list, and missing-value functions in one `sourceCpp()` call and applies a recursive moving average to `weather` from **nycflights13** to catch a single-hour freezing sensor glitch at JFK Airport in May.
+
+### Exercise 1
+
+Start a new chunk that calls `sourceCpp(code = ...)` to compile eight C++ functions at once, starting the C++ code with `#include <Rcpp.h>` and `using namespace Rcpp` and marking each function with `// [[Rcpp::export]]`: `signC(int x)` returning `1`, `0`, or `-1`, `sumC(NumericVector x)` summing with a 0-based `for` loop, `pdistC(double x, NumericVector ys)` returning `sqrt(pow(ys[i] - x, 2.0))` in a `NumericVector`, `mpe(List mod)` checking `mod.inherits("lm")` with `stop()` and computing the mean of `resid[i] / (fitted[i] + resid[i])`, `scalar_missings()` returning `List::create()` of `int`, `String`, `bool`, and `double` initialized to `NA_INTEGER`, `NA_STRING`, `NA_LOGICAL`, and `NA_REAL`, `na_int_plus_one()` returning `NA_INTEGER + 1`, `ema_naive_cpp(NumericVector x, double alpha)` computing `out[i] = alpha * x[i] + (1.0 - alpha) * out[i - 1]` from `out[0] = x[0]`, and `ema_cpp(NumericVector x, double alpha)` skipping `NumericVector::is_na(x[i])` by carrying forward the previous `double state`. At the bottom of the chunk, evaluate `c(signC(-15), signC(0), signC(42))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that calls sourceCpp(code = ...) to compile eight C++ functions at once, starting the C++ code with #include <Rcpp.h> and using namespace Rcpp and marking each function with // [[Rcpp::export]]: signC(int x) returning 1, 0, or -1, sumC(NumericVector x) summing with a 0-based for loop, pdistC(double x, NumericVector ys) returning sqrt(pow(ys[i] - x, 2.0)) in a NumericVector, mpe(List mod) checking mod.inherits(\"lm\") with stop() and computing the mean of resid[i] / (fitted[i] + resid[i]), scalar_missings() returning List::create() of int, String, bool, and double initialized to NA_INTEGER, NA_STRING, NA_LOGICAL, and NA_REAL, na_int_plus_one() returning NA_INTEGER + 1, ema_naive_cpp(NumericVector x, double alpha) computing out[i] = alpha * x[i] + (1.0 - alpha) * out[i - 1] from out[0] = x[0], and ema_cpp(NumericVector x, double alpha) skipping NumericVector::is_na(x[i]) by carrying forward the previous double state. At the bottom of the chunk, evaluate c(signC(-15), signC(0), signC(42)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-1-answer
+#| echo: true
+sourceCpp(code = '
+#include <Rcpp.h>
+using namespace Rcpp;
+
+// [[Rcpp::export]]
+int signC(int x) {
+  if (x > 0) {
+    return 1;
+  } else if (x == 0) {
+    return 0;
+  } else {
+    return -1;
+  }
+}
+
+// [[Rcpp::export]]
+double sumC(NumericVector x) {
+  int n = x.size();
+  double total = 0;
+  for (int i = 0; i < n; ++i) {
+    total += x[i];
+  }
+  return total;
+}
+
+// [[Rcpp::export]]
+NumericVector pdistC(double x, NumericVector ys) {
+  int n = ys.size();
+  NumericVector out(n);
+  for (int i = 0; i < n; ++i) {
+    out[i] = sqrt(pow(ys[i] - x, 2.0));
+  }
+  return out;
+}
+
+// [[Rcpp::export]]
+double mpe(List mod) {
+  if (!mod.inherits("lm")) stop("Input must be a linear model");
+  NumericVector resid = as<NumericVector>(mod["residuals"]);
+  NumericVector fitted = as<NumericVector>(mod["fitted.values"]);
+  int n = resid.size();
+  double err = 0;
+  for (int i = 0; i < n; ++i) {
+    err += resid[i] / (fitted[i] + resid[i]);
+  }
+  return err / n;
+}
+
+// [[Rcpp::export]]
+List scalar_missings() {
+  int int_s = NA_INTEGER;
+  String chr_s = NA_STRING;
+  bool lgl_s = NA_LOGICAL;
+  double num_s = NA_REAL;
+  return List::create(int_s, chr_s, lgl_s, num_s);
+}
+
+// [[Rcpp::export]]
+int na_int_plus_one() {
+  return NA_INTEGER + 1;
+}
+
+// [[Rcpp::export]]
+NumericVector ema_naive_cpp(NumericVector x, double alpha) {
+  int n = x.size();
+  NumericVector out(n);
+  out[0] = x[0];
+  for (int i = 1; i < n; ++i) {
+    out[i] = alpha * x[i] + (1.0 - alpha) * out[i - 1];
+  }
+  return out;
+}
+
+// [[Rcpp::export]]
+NumericVector ema_cpp(NumericVector x, double alpha) {
+  int n = x.size();
+  NumericVector out(n);
+  double state = NA_REAL;
+  for (int i = 0; i < n; ++i) {
+    if (NumericVector::is_na(x[i])) {
+      out[i] = state;
+    } else if (NumericVector::is_na(state)) {
+      state = x[i];
+      out[i] = state;
+    } else {
+      state = alpha * x[i] + (1.0 - alpha) * state;
+      out[i] = state;
+    }
+  }
+  return out;
+}
+')
+
+c(signC(-15), signC(0), signC(42))
+```
+
+###
+
+When `sourceCpp()` runs, **Rcpp** compiles the C++ source into a shared library and builds R wrapper functions for every definition marked with `// [[Rcpp::export]]`. Unlike R, C++ separates scalar types (`double`, `int`, `String`, `bool`) from vector classes (`NumericVector`, `IntegerVector`, `CharacterVector`, `LogicalVector`) and requires an explicit `return` statement, returning `-1`, `0`, and `1` on `-15`, `0`, and `42`.
+
+### Exercise 2
+
+Leave that `sourceCpp()` chunk intact so your C++ code compiles only once, and start a new working chunk below it. Write the pure-R loop `sumR(x)` using `for (i in seq_along(x))`, pull the non-missing `temp` values from `weather` into `temps`, display a one-row tibble of `total_temp = sumC(temps)` and `matches_base = all.equal(sum(temps), sumC(temps))`, and benchmark `sum(temps)`, `sumC(temps)`, and `sumR(temps)` with `mark()` displaying `expression`, `median`, and `mem_alloc`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-2
+#| echo: false
+learnr2::question(
+  "Leave that sourceCpp() chunk intact so your C++ code compiles only once, and start a new working chunk below it. Write the pure-R loop sumR(x) using for (i in seq_along(x)), pull the non-missing temp values from weather into temps, display a one-row tibble of total_temp = sumC(temps) and matches_base = all.equal(sum(temps), sumC(temps)), and benchmark sum(temps), sumC(temps), and sumR(temps) with mark() displaying expression, median, and mem_alloc. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-2-answer
+#| echo: true
+sumR <- function(x) {
+  total <- 0
+  for (i in seq_along(x)) {
+    total <- total + x[i]
+  }
+  total
+}
+
+temps <- weather |>
+  filter(!is.na(temp)) |>
+  pull(temp)
+
+tibble(total_temp = sumC(temps), matches_base = all.equal(sum(temps), sumC(temps)))
+
+mark(
+  sum(temps),
+  sumC(temps),
+  sumR(temps)
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+In C++, vector indices start at `0`, which means the `.size()` method gives length `n` and the final element sits at `n - 1` as `total += x[i]` modifies `total` in place. Across all 26,114 non-missing hourly temperatures (`total_temp = 1,443,070`), `sumC()` is competitive with R's built-in C `sum()` while `sumR()` runs roughly an order of magnitude slower.
+
+### Exercise 3
+
+Replace the code in that working chunk to define the vectorised R distance function `pdistR <- function(x, ys) sqrt((x - ys)^2)`, extract non-missing `temps` from `weather`, check `all.equal(pdistR(32, temps), pdistC(32, temps))`, and compare `pdistR(32, temps)` against `pdistC(32, temps)` with `mark()` showing `expression`, `median`, and `mem_alloc`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk to define the vectorised R distance function pdistR <- function(x, ys) sqrt((x - ys)^2), extract non-missing temps from weather, check all.equal(pdistR(32, temps), pdistC(32, temps)), and compare pdistR(32, temps) against pdistC(32, temps) with mark() showing expression, median, and mem_alloc. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-3-answer
+#| echo: true
+pdistR <- function(x, ys) {
+  sqrt((x - ys)^2)
+}
+
+temps <- weather |>
+  filter(!is.na(temp)) |>
+  pull(temp)
+
+all.equal(pdistR(32, temps), pdistC(32, temps))
+
+mark(
+  pdistR(32, temps),
+  pdistC(32, temps)
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+`NumericVector out(n)` allocates a single 26,114-element output vector (`204 KB`) and C++ uses `pow()` rather than `^` for exponentiation. Because `pdistR()` is already fully vectorised and finishes in fractions of a millisecond, `pdistC()` is only modestly faster, illustrating why you would need to run a sub-millisecond vectorised function hundreds of thousands of times to pay back ten minutes of C++ coding.
+
+### Exercise 4
+
+Replace the code in that working chunk to fit `mod <- lm(temp ~ dewp, data = weather)`, compute `round(mpe(mod), 4)` using our C++ `List` function `mpe()`, and catch the error message when passing a plain list `list(x = 1)` to `mpe()` with `tryCatch(..., error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk to fit mod <- lm(temp ~ dewp, data = weather), compute round(mpe(mod), 4) using our C++ List function mpe(), and catch the error message when passing a plain list list(x = 1) to mpe() with tryCatch(..., error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-4-answer
+#| echo: true
+mod <- lm(temp ~ dewp, data = weather)
+
+list(
+  mpe_weather = round(mpe(mod), 4),
+  bad_input = tryCatch(mpe(list(x = 1)), error = conditionMessage)
+)
+```
+
+###
+
+Because lists and data frames can hold arbitrary R classes that C++ must know at compile time, `mpe()` verifies the S3 class with `.inherits("lm")`, aborts with `stop("Input must be a linear model")` on invalid inputs, and extracts components with `as<NumericVector>()`. Predicting hourly temperature from dew point across `weather` yields a mean percentage error of `-0.0243` (`-2.43%`).
+
+### Exercise 5
+
+Replace the code in that working chunk to inspect `str(scalar_missings())` and print `na_int_plus_one()` so you can see how R's four missing-value constants behave inside C++ scalars. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk to inspect str(scalar_missings()) and print na_int_plus_one() so you can see how R's four missing-value constants behave inside C++ scalars. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-5-answer
+#| echo: true
+str(scalar_missings())
+na_int_plus_one()
+```
+
+###
+
+While C++'s `bool` has only two values (`true` and `false`), R's logical vectors have three (`TRUE`, `FALSE`, and `NA`), so coercing `NA_LOGICAL` into `bool` silently converts it to `TRUE` in slot 3. Integer `NA`s are stored as the smallest 32-bit integer (`-2147483648`), and because C++ `int` arithmetic does not know that value is special, `NA_INTEGER + 1` evaluates to `-2147483647` rather than `NA`.
+
+### Exercise 6
+
+Replace the code in that working chunk to filter `weather` to `origin == "EWR"` with **[dplyr](https://dplyr.tidyverse.org/)**, sort by `time_hour`, and summarize `hours = n()`, `missing_temp = sum(is.na(temp))`, `naive_ema_na = sum(is.na(ema_naive_cpp(temp, 1 / 24)))`, and `safe_ema_na = sum(is.na(ema_cpp(temp, 1 / 24)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk to filter weather to origin == \"EWR\" with dplyr, sort by time_hour, and summarize hours = n(), missing_temp = sum(is.na(temp)), naive_ema_na = sum(is.na(ema_naive_cpp(temp, 1 / 24))), and safe_ema_na = sum(is.na(ema_cpp(temp, 1 / 24))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-6-answer
+#| echo: true
+weather |>
+  filter(origin == "EWR") |>
+  arrange(time_hour) |>
+  summarize(
+    hours = n(),
+    missing_temp = sum(is.na(temp)),
+    naive_ema_na = sum(is.na(ema_naive_cpp(temp, 1 / 24))),
+    safe_ema_na = sum(is.na(ema_cpp(temp, 1 / 24)))
+  )
+```
+
+###
+
+R's `NA_REAL` is a special IEEE 754 `NaN` that propagates through floating-point arithmetic, so Newark's single missing temperature at hour 5,592 on August 22 (`missing_temp = 1`) turns all `3,112` remaining hours of 2013 into `NA` inside `ema_naive_cpp()`. Checking `NumericVector::is_na(x[i])` inside `ema_cpp()` carries the prior smoothed state across that gap, reducing `safe_ema_na` from `3,112` to `0`.
+
+### Exercise 7
+
+Replace the code in that working chunk to write the matching missing-value-safe R loop `ema_r(x, alpha)`, verify `all.equal(ema_r(weather$temp, 1 / 24), ema_cpp(weather$temp, 1 / 24))`, and benchmark both on `weather$temp` with `mark()` showing `expression`, `median`, and `mem_alloc`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that working chunk to write the matching missing-value-safe R loop ema_r(x, alpha), verify all.equal(ema_r(weather$temp, 1 / 24), ema_cpp(weather$temp, 1 / 24)), and benchmark both on weather$temp with mark() showing expression, median, and mem_alloc. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-7-answer
+#| echo: true
+ema_r <- function(x, alpha) {
+  n <- length(x)
+  out <- numeric(n)
+  state <- NA_real_
+  for (i in seq_len(n)) {
+    if (is.na(x[i])) {
+      out[i] <- state
+    } else if (is.na(state)) {
+      state <- x[i]
+      out[i] <- state
+    } else {
+      state <- alpha * x[i] + (1 - alpha) * state
+      out[i] <- state
+    }
+  }
+  out
+}
+
+all.equal(ema_r(weather$temp, 1 / 24), ema_cpp(weather$temp, 1 / 24))
+
+mark(
+  ema_r(weather$temp, 1 / 24),
+  ema_cpp(weather$temp, 1 / 24)
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+Loops where each iteration depends on the previous smoothed value cannot be rewritten with simple vectorised arithmetic in R, forcing `ema_r()` to interpret 26,115 sequential iterations one by one. Moving that exact stateful recursion into `ema_cpp()` returns identical numbers across the entire dataset while running roughly 30 to 50 times faster.
+
+### Exercise 8
+
+Before searching for local temperature anomalies with `ema_cpp()`, check what a year-wide range filter sees. Replace the code in that working chunk to print the 5 coldest hourly `temp` rows in `weather` (`slice_min(temp, n = 5, with_ties = FALSE)`) showing `origin`, `time_hour`, `temp`, and `dewp`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-8
+#| echo: false
+learnr2::question(
+  "Before searching for local temperature anomalies with ema_cpp(), check what a year-wide range filter sees. Replace the code in that working chunk to print the 5 coldest hourly temp rows in weather (slice_min(temp, n = 5, with_ties = FALSE)) showing origin, time_hour, temp, and dewp. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-8-answer
+#| echo: true
+weather |>
+  slice_min(temp, n = 5, with_ties = FALSE) |>
+  select(origin, time_hour, temp, dewp)
+```
+
+###
+
+All five coldest hours occurred during a genuine Arctic outbreak on the morning of January 23, 2013, bottoming out at `10.94°F` at Newark with dew points down to `-7.06°F`. Because winter readings near `11°F` are real in New York City, any year-wide threshold check silently accepts every reading above `10.9°F` in spring or summer.
+
+### Exercise 9
+
+Now use `ema_cpp()` to compare every hour against its recent local baseline. Replace the code in that working chunk to sort `weather` by `origin` and `time_hour`, compute `ema_24h = ema_cpp(temp, 1 / 24)` and `shock = temp - ema_24h` within each `origin` (`.by = origin`), keep the 6 rows with the largest `abs(shock)`, and print `origin`, `time_hour`, `temp`, `ema_24h`, and `shock` rounded to 1 decimal place. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-9
+#| echo: false
+learnr2::question(
+  "Now use ema_cpp() to compare every hour against its recent local baseline. Replace the code in that working chunk to sort weather by origin and time_hour, compute ema_24h = ema_cpp(temp, 1 / 24) and shock = temp - ema_24h within each origin (.by = origin), keep the 6 rows with the largest abs(shock), and print origin, time_hour, temp, ema_24h, and shock rounded to 1 decimal place. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-9-answer
+#| echo: true
+weather |>
+  arrange(origin, time_hour) |>
+  mutate(
+    ema_24h = ema_cpp(temp, 1 / 24),
+    shock = temp - ema_24h,
+    .by = origin
+  ) |>
+  slice_max(abs(shock), n = 6) |>
+  select(origin, time_hour, temp, ema_24h, shock) |>
+  mutate(across(c(temp, ema_24h, shock), \(v) round(v, 1)))
+```
+
+###
+
+Subtracting the 24-hour exponential moving average immediately surfaces a `-44.3°F` anomaly at JFK on May 8, 2013 at `22:00`, where `temp` stands at `13.1°F` against a `57.4°F` baseline. Every runner-up in the top six comes from a real sunny afternoon warm-up on April 9 (`+24.6°F` to `+26.3°F`), little more than half as extreme.
+
+### Exercise 10
+
+Inspect that evening across all three New York airports to confirm whether a real freeze hit the region. Replace the code in that working chunk to filter `weather` to `month == 5`, `day == 8`, and `hour %in% 20:23`, select `origin`, `hour`, `temp`, `dewp`, and `humid`, and sort by `origin` and `hour`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-10
+#| echo: false
+learnr2::question(
+  "Inspect that evening across all three New York airports to confirm whether a real freeze hit the region. Replace the code in that working chunk to filter weather to month == 5, day == 8, and hour %in% 20:23, select origin, hour, temp, dewp, and humid, and sort by origin and hour. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-10-answer
+#| echo: true
+weather |>
+  filter(month == 5, day == 8, hour %in% 20:23) |>
+  select(origin, hour, temp, dewp, humid) |>
+  arrange(origin, hour) |>
+  print(n = 12)
+```
+
+###
+
+At `21:00` and `23:00`, JFK recorded `57.0°F` and `57.2°F`, right alongside Newark (`59.0°F`) and LaGuardia (`59.0°F`), yet at `22:00` JFK's temperature (`13.1°F`) and dew point (`12.0°F`) plunged `43.9°F` for a single hour before snapping back. Without our recursive local baseline, that corrupted sensor reading passes every global range check untouched.
+
+### Exercise 11
+
+Plot the four-day window around that glitch with **[ggplot2](https://ggplot2.tidyverse.org/)**. Replace the code in that working chunk to sort `weather` by `origin` and `time_hour`, compute `ema_24h = ema_cpp(temp, 1 / 24)` within each `origin`, filter to `month == 5` and `day %in% 7:10`, and plot `temp` against `time_hour` colored by `origin` as lines, adding a dashed black `geom_line()` of `ema_24h` for `origin == "JFK"`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: scalar-and-vector-functions-11
+#| echo: false
+learnr2::question(
+  "Plot the four-day window around that glitch with ggplot2. Replace the code in that working chunk to sort weather by origin and time_hour, compute ema_24h = ema_cpp(temp, 1 / 24) within each origin, filter to month == 5 and day %in% 7:10, and plot temp against time_hour colored by origin as lines, adding a dashed black geom_line() of ema_24h for origin == \"JFK\". Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-11-answer
+#| echo: true
+#| fig-alt: "Line chart of hourly temperature across EWR, JFK, and LGA from May 7 to May 10, 2013, with a dashed black 24-hour moving average line for JFK. All three airports oscillate together between roughly 52 and 75 degrees, except on the night of May 8 when JFK plunges in a vertical spike to 13.1 degrees for one hour and immediately rebounds to 57.2 degrees."
+weather |>
+  arrange(origin, time_hour) |>
+  mutate(ema_24h = ema_cpp(temp, 1 / 24), .by = origin) |>
+  filter(month == 5, day %in% 7:10) |>
+  ggplot(aes(x = time_hour, y = temp, color = origin)) +
+  geom_line() +
+  geom_line(
+    data = \(d) filter(d, origin == "JFK"),
+    aes(y = ema_24h),
+    color = "black",
+    linetype = "dashed"
+  )
+```
+
+###
+
+Computing `ema_24h` on the full year *before* `filter(month == 5, day %in% 7:10)` warms up the recursive state across January through early May so May 7 starts smoothly rather than jumping from a cold initial value. Even after that `13.1°F` spike at `22:00`, weighting by `alpha = 1 / 24` pulls JFK's dashed baseline down by less than `2°F` (`57.4°F`), keeping the anomaly `44.3°F` below trend.
+
+### Exercise 12
+
+Improve the plot. Add a dotted horizontal line at freezing (`32°F`) with `geom_hline()`, format the y-axis ticks with `scales::label_number(suffix = "°F")` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a title, human-readable axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: scalar-and-vector-functions-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dotted horizontal line at freezing (32°F) with geom_hline(), format the y-axis ticks with scales::label_number(suffix = \"°F\") from scales, and add theme_minimal(), a title, human-readable axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: scalar-and-vector-functions-12-answer
+#| echo: true
+#| fig-alt: "Polished line chart of hourly temperatures at EWR, JFK, and LGA from May 7 to May 10, 2013, with a dotted freezing line at 32°F and JFK's dashed 24-hour exponential moving average. All three airports stay mildly between 52°F and 75°F except at 10 PM on May 8, when JFK drops 44.3°F below its moving average to 13.1°F, well below freezing, and rebounds to 57.2°F one hour later."
+weather |>
+  arrange(origin, time_hour) |>
+  mutate(ema_24h = ema_cpp(temp, 1 / 24), .by = origin) |>
+  filter(month == 5, day %in% 7:10) |>
+  ggplot(aes(x = time_hour, y = temp, color = origin)) +
+  geom_hline(yintercept = 32, linetype = "dotted", color = "grey40") +
+  geom_line(linewidth = 0.7) +
+  geom_line(
+    data = \(d) filter(d, origin == "JFK"),
+    aes(y = ema_24h),
+    color = "black",
+    linetype = "dashed",
+    linewidth = 0.7
+  ) +
+  scale_y_continuous(labels = scales::label_number(suffix = "°F")) +
+  theme_minimal() +
+  labs(
+    title = "Hourly Airport Temperatures and JFK Moving Average, May 7–10, 2013",
+    subtitle = "At 10 PM on May 8, JFK plunged 44.3°F below its 24-hour moving average (dashed) to 13.1°F\nwhile Newark and LaGuardia stayed at 59°F",
+    x = "Date and hour",
+    y = "Hourly temperature",
+    color = "Airport",
+    caption = "Source: nycflights13 package, Iowa Environmental Mesonet, May 7–10, 2013"
+  )
+```
+
+###
+
+Marking the `32°F` freezing threshold makes the physical impossibility unmistakable: JFK supposedly fell `19°F` below freezing for sixty minutes on a mild May night while Newark and LaGuardia stayed at `59°F`. Dropping `(°F)` from the y-axis title avoids repeating the unit already carried on every tick label by `label_number(suffix = "°F")`.
+
+### Exercise 13
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Catch May JFK temperature glitch with Rcpp moving average
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: scalar-and-vector-functions-13
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Catch May JFK temperature glitch with Rcpp moving average In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c4a2e1 (HEAD -> main, origin/main) Catch May JFK temperature glitch with Rcpp moving average
+b31e8d4 Add packages and YAML options
+4f02a7c Initial setup
+```
+
+###
+
+Recording a clean commit after finishing your first analysis preserves both the compiled C++ helper and the plot before you add a second C++ block. Next, we move beyond manual index loops to C++'s Standard Template Library and two full performance case studies.
+
+## Standard Template Library and case studies
+
+The C++ Standard Template Library (STL) pairs iterators with battle-tested algorithms and containers such as dynamically growing `std::vector` arrays and hash-table `std::unordered_set` sets. This topic tests STL functions on `flights` from **nycflights13**, translates the chapter's Gibbs sampler and model-prediction case studies into C++, and measures how compiled loops scale against R loops and vectorised R.
+
+### Exercise 1
+
+Start a new chunk that calls `sourceCpp(code = ...)` (including `<Rcpp.h>`, `<numeric>`, `<algorithm>`, and `<unordered_set>`) to compile six functions at once: `sum_accum(NumericVector x)` returning `std::accumulate(x.begin(), x.end(), 0.0)`, `findInterval2(NumericVector x, NumericVector breaks)` using `std::upper_bound()` and `std::distance()`, `rleC(NumericVector x)` using `std::vector<int>` and `std::vector<double>` with `.push_back()` to return `List::create(_["lengths"] = lengths, _["values"] = values)`, `duplicatedC(IntegerVector x)` using `std::unordered_set<int>` and `!seen.insert(x[i]).second`, `gibbs_cpp(int N, int thin)` returning a `NumericMatrix` of MCMC draws where `rgamma(1, 3, 1 / (y * y + 4))[0]` and `rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))[0]` update `x` and `y`, and `vacc3(NumericVector age, LogicalVector female, LogicalVector ily)` looping over a scalar C++ helper `vacc3a(double age, bool female, bool ily)`. At the bottom of the chunk, pull non-missing `air_time` from `flights` and display a one-row tibble of `sum_accum(air)` and `sum_accum(air) == sum(air)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that calls sourceCpp(code = ...) (including <Rcpp.h>, <numeric>, <algorithm>, and <unordered_set>) to compile six functions at once: sum_accum(NumericVector x) returning std::accumulate(x.begin(), x.end(), 0.0), findInterval2(NumericVector x, NumericVector breaks) using std::upper_bound() and std::distance(), rleC(NumericVector x) using std::vector<int> and std::vector<double> with .push_back() to return List::create(_[\"lengths\"] = lengths, _[\"values\"] = values), duplicatedC(IntegerVector x) using std::unordered_set<int> and !seen.insert(x[i]).second, gibbs_cpp(int N, int thin) returning a NumericMatrix of MCMC draws where rgamma(1, 3, 1 / (y * y + 4))[0] and rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))[0] update x and y, and vacc3(NumericVector age, LogicalVector female, LogicalVector ily) looping over a scalar C++ helper vacc3a(double age, bool female, bool ily). At the bottom of the chunk, pull non-missing air_time from flights and display a one-row tibble of sum_accum(air) and sum_accum(air) == sum(air). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-1-answer
+#| echo: true
+sourceCpp(code = '
+#include <Rcpp.h>
+#include <numeric>
+#include <algorithm>
+#include <unordered_set>
+using namespace Rcpp;
+
+// [[Rcpp::export]]
+double sum_accum(NumericVector x) {
+  return std::accumulate(x.begin(), x.end(), 0.0);
+}
+
+// [[Rcpp::export]]
+IntegerVector findInterval2(NumericVector x, NumericVector breaks) {
+  IntegerVector out(x.size());
+  NumericVector::iterator it, pos;
+  IntegerVector::iterator out_it;
+  for (it = x.begin(), out_it = out.begin(); it != x.end(); ++it, ++out_it) {
+    pos = std::upper_bound(breaks.begin(), breaks.end(), *it);
+    *out_it = std::distance(breaks.begin(), pos);
+  }
+  return out;
+}
+
+// [[Rcpp::export]]
+List rleC(NumericVector x) {
+  std::vector<int> lengths;
+  std::vector<double> values;
+  int i = 0;
+  double prev = x[0];
+  values.push_back(prev);
+  lengths.push_back(1);
+  for (NumericVector::iterator it = x.begin() + 1; it != x.end(); ++it) {
+    if (prev == *it) {
+      lengths[i]++;
+    } else {
+      values.push_back(*it);
+      lengths.push_back(1);
+      i++;
+      prev = *it;
+    }
+  }
+  return List::create(_["lengths"] = lengths, _["values"] = values);
+}
+
+// [[Rcpp::export]]
+LogicalVector duplicatedC(IntegerVector x) {
+  std::unordered_set<int> seen;
+  int n = x.size();
+  LogicalVector out(n);
+  for (int i = 0; i < n; ++i) {
+    out[i] = !seen.insert(x[i]).second;
+  }
+  return out;
+}
+
+// [[Rcpp::export]]
+NumericMatrix gibbs_cpp(int N, int thin) {
+  NumericMatrix mat(N, 2);
+  double x = 0, y = 0;
+  for (int i = 0; i < N; i++) {
+    for (int j = 0; j < thin; j++) {
+      x = rgamma(1, 3, 1 / (y * y + 4))[0];
+      y = rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))[0];
+    }
+    mat(i, 0) = x;
+    mat(i, 1) = y;
+  }
+  return mat;
+}
+
+double vacc3a(double age, bool female, bool ily) {
+  double p = 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily;
+  p = p * (female ? 1.25 : 0.75);
+  p = std::max(p, 0.0);
+  p = std::min(1.0, p);
+  return p;
+}
+
+// [[Rcpp::export]]
+NumericVector vacc3(NumericVector age, LogicalVector female, LogicalVector ily) {
+  int n = age.size();
+  NumericVector out(n);
+  for (int i = 0; i < n; ++i) {
+    out[i] = vacc3a(age[i], female[i], ily[i]);
+  }
+  return out;
+}
+')
+
+air <- flights |>
+  filter(!is.na(air_time)) |>
+  pull(air_time)
+
+tibble(
+  total_minutes = sum_accum(air),
+  matches_sum = sum_accum(air) == sum(air)
+)
+```
+
+###
+
+Iterators advance with `++`, dereference with `*`, and step from `x.begin()` to `x.end()`, letting `std::accumulate()` from `<numeric>` replace an explicit `for` loop in a single line. Passing `0.0` rather than `0` as the third argument is essential because that initial value sets the accumulator's C++ type to `double` rather than `int`, matching `sum()` across all 327,346 flight air times at `49,326,610` minutes.
+
+### Exercise 2
+
+Leave that second `sourceCpp()` chunk intact and start a new working chunk below it. Pull non-missing `air_time` from `flights` into `air`, define hour breaks `brks <- c(60, 120, 180, 240, 300)`, verify `identical(findInterval2(air, brks), findInterval(air, brks))`, and tabulate the bin counts with `table(findInterval2(air, brks))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-2
+#| echo: false
+learnr2::question(
+  "Leave that second sourceCpp() chunk intact and start a new working chunk below it. Pull non-missing air_time from flights into air, define hour breaks brks <- c(60, 120, 180, 240, 300), verify identical(findInterval2(air, brks), findInterval(air, brks)), and tabulate the bin counts with table(findInterval2(air, brks)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-2-answer
+#| echo: true
+air <- flights |>
+  filter(!is.na(air_time)) |>
+  pull(air_time)
+
+brks <- c(60, 120, 180, 240, 300)
+identical(findInterval2(air, brks), findInterval(air, brks))
+table(findInterval2(air, brks))
+```
+
+###
+
+Algorithms from `<algorithm>` are written by C++ specialists for efficiency, correctness, and maintainability, stepping two iterators simultaneously as `std::upper_bound()` binary-searches `breaks` and `std::distance()` measures the bin index. Across 327,346 completed flights, `findInterval2()` matches base `findInterval()` exactly, placing `52,433` short-haul hops under 60 minutes (bin `0`), `184,838` flights between 1 and 3 hours (bins `1` and `2`), and `44,096` coast-to-coast flights at 300 minutes or longer (bin `5`).
+
+### Exercise 3
+
+Test STL's dynamically growing `std::vector` container via `rleC()`. Replace the code in that working chunk to filter `flights` to `origin == "EWR"` and `!is.na(dep_delay)`, sort by `time_hour` and `sched_dep_time`, create `late <- as.numeric(dep_delay >= 15)`, run `runs <- rleC(late)`, and display a one-row tibble of `identical(runs$lengths, rle(late)$lengths)`, `max_late_streak = max(runs$lengths[runs$values == 1])`, and `max_ontime_streak = max(runs$lengths[runs$values == 0])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-3
+#| echo: false
+learnr2::question(
+  "Test STL's dynamically growing std::vector container via rleC(). Replace the code in that working chunk to filter flights to origin == \"EWR\" and !is.na(dep_delay), sort by time_hour and sched_dep_time, create late <- as.numeric(dep_delay >= 15), run runs <- rleC(late), and display a one-row tibble of identical(runs$lengths, rle(late)$lengths), max_late_streak = max(runs$lengths[runs$values == 1]), and max_ontime_streak = max(runs$lengths[runs$values == 0]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-3-answer
+#| echo: true
+late <- flights |>
+  filter(origin == "EWR", !is.na(dep_delay)) |>
+  arrange(time_hour, sched_dep_time) |>
+  mutate(late = as.numeric(dep_delay >= 15)) |>
+  pull(late)
+
+runs <- rleC(late)
+
+tibble(
+  matches_rle = identical(runs$lengths, rle(late)$lengths),
+  max_late_streak = max(runs$lengths[runs$values == 1]),
+  max_ontime_streak = max(runs$lengths[runs$values == 0])
+)
+```
+
+###
+
+An STL `std::vector` grows efficiently via `.push_back()`, making it appropriate whenever you do not know in advance how many runs the output will hold, and **Rcpp** converts `std::vector` automatically inside `List::create()`. Across Newark's completed 2013 departures, `rleC()` matches base `rle()` identically and finds a worst delay cascade of `48` consecutive flights departing 15 or more minutes late, against `123` consecutive departures on time.
+
+### Exercise 4
+
+Test STL's hash-table `std::unordered_set` container via `duplicatedC()`. Replace the code in that working chunk to display a one-row tibble of `identical(duplicatedC(flights$flight), duplicated(flights$flight))`, `distinct_numbers = sum(!duplicatedC(flights$flight))`, and `repeat_departures = sum(duplicatedC(flights$flight))`, followed by `mark(duplicated(flights$flight), duplicatedC(flights$flight))[c("expression", "median", "mem_alloc")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-4
+#| echo: false
+learnr2::question(
+  "Test STL's hash-table std::unordered_set container via duplicatedC(). Replace the code in that working chunk to display a one-row tibble of identical(duplicatedC(flights$flight), duplicated(flights$flight)), distinct_numbers = sum(!duplicatedC(flights$flight)), and repeat_departures = sum(duplicatedC(flights$flight)), followed by mark(duplicated(flights$flight), duplicatedC(flights$flight))[c(\"expression\", \"median\", \"mem_alloc\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-4-answer
+#| echo: true
+tibble(
+  matches_base = identical(duplicatedC(flights$flight), duplicated(flights$flight)),
+  distinct_numbers = sum(!duplicatedC(flights$flight)),
+  repeat_departures = sum(duplicatedC(flights$flight))
+)
+
+mark(
+  duplicated(flights$flight),
+  duplicatedC(flights$flight)
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+Unordered sets use a hash table rather than a tree, and `seen.insert(x[i])` returns a pair whose `.second` Boolean is `true` only when `x[i]` was newly added to the set. Across all 336,776 flights, `duplicatedC()` identifies the exact same `3,844` distinct flight numbers and `332,932` repeat departures as `duplicated()` while allocating just `1.28 MB` for the logical output vector.
+
+### Exercise 5
+
+Turn to the chapter's first case study, converting a Gibbs sampler from R to C++. Replace the code in that working chunk to define `gibbs_r(N, thin)` with nested `1:N` and `1:thin` loops drawing `x <- rgamma(1, 3, y * y + 4)` and `y <- rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))`, run both `gibbs_r(2000, 10)` and `gibbs_cpp(2000, 10)` from `set.seed(1)`, and report `same_draws = all.equal(r_chain, cpp_chain)`, `mean_x = round(mean(cpp_chain[, 1]), 3)`, and `mean_y = round(mean(cpp_chain[, 2]), 3)` in a tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-5
+#| echo: false
+learnr2::question(
+  "Turn to the chapter's first case study, converting a Gibbs sampler from R to C++. Replace the code in that working chunk to define gibbs_r(N, thin) with nested 1:N and 1:thin loops drawing x <- rgamma(1, 3, y * y + 4) and y <- rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1))), run both gibbs_r(2000, 10) and gibbs_cpp(2000, 10) from set.seed(1), and report same_draws = all.equal(r_chain, cpp_chain), mean_x = round(mean(cpp_chain[, 1]), 3), and mean_y = round(mean(cpp_chain[, 2]), 3) in a tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-5-answer
+#| echo: true
+gibbs_r <- function(N, thin) {
+  mat <- matrix(nrow = N, ncol = 2)
+  x <- y <- 0
+  for (i in 1:N) {
+    for (j in 1:thin) {
+      x <- rgamma(1, 3, y * y + 4)
+      y <- rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))
+    }
+    mat[i, ] <- c(x, y)
+  }
+  mat
+}
+
+set.seed(1)
+r_chain <- gibbs_r(2000, 10)
+set.seed(1)
+cpp_chain <- gibbs_cpp(2000, 10)
+
+tibble(
+  same_draws = all.equal(r_chain, cpp_chain),
+  mean_x = round(mean(cpp_chain[, 1]), 3),
+  mean_y = round(mean(cpp_chain[, 2]), 3)
+)
+```
+
+###
+
+Converting `gibbs_r()` to `gibbs_cpp()` indexes `NumericMatrix` with parentheses `mat(i, 0)` instead of brackets, subscripts `[0]` to turn length-1 vector draws into scalars, and inverts R's `rate = y * y + 4` into **Rcpp**'s `scale = 1 / (y * y + 4)` in `rgamma()`. Because **Rcpp** draws from R's own underlying random-number stream, starting both functions from `set.seed(1)` produces bit-for-bit identical 2,000-by-2 chains (`mean_x = 0.657`, `mean_y = 0.641`).
+
+### Exercise 6
+
+Keep `gibbs_r()` in that working chunk and replace the lines below it with `mark(gibbs_r(500, 10), gibbs_cpp(500, 10), check = FALSE, min_iterations = 5)[c("expression", "median", "mem_alloc")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-6
+#| echo: false
+learnr2::question(
+  "Keep gibbs_r() in that working chunk and replace the lines below it with mark(gibbs_r(500, 10), gibbs_cpp(500, 10), check = FALSE, min_iterations = 5)[c(\"expression\", \"median\", \"mem_alloc\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-6-answer
+#| echo: true
+gibbs_r <- function(N, thin) {
+  mat <- matrix(nrow = N, ncol = 2)
+  x <- y <- 0
+  for (i in 1:N) {
+    for (j in 1:thin) {
+      x <- rgamma(1, 3, y * y + 4)
+      y <- rnorm(1, 1 / (x + 1), 1 / sqrt(2 * (x + 1)))
+    }
+    mat[i, ] <- c(x, y)
+  }
+  mat
+}
+
+set.seed(1)
+mark(
+  gibbs_r(500, 10),
+  gibbs_cpp(500, 10),
+  check = FALSE,
+  min_iterations = 5
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+Every thinning step inside a Gibbs sampler conditions on the `x` and `y` drawn microseconds earlier, so none of the 5,000 inner iterations can be vectorised in R. Compiling the nested loop in `gibbs_cpp()` removes R's interpreter dispatch and row-slice allocation on each iteration, speeding up the sampler by roughly an order of magnitude.
+
+### Exercise 7
+
+Now test the chapter's second case study, comparing an R loop (`vacc1()`), vectorised R (`vacc2()`), and our C++ loop (`vacc3()`). Replace the code in that working chunk to define scalar `vacc1a(age, female, ily)`, R-loop `vacc1(age, female, ily)`, and vectorised `vacc2(age, female, ily)` using `ifelse()`, `pmax()`, and `pmin()`, simulate `n <- 1000` observations from `set.seed(1)`, and verify with `all.equal()` in a tibble that both `vacc2()` and `vacc3()` match `vacc1()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-7
+#| echo: false
+learnr2::question(
+  "Now test the chapter's second case study, comparing an R loop (vacc1()), vectorised R (vacc2()), and our C++ loop (vacc3()). Replace the code in that working chunk to define scalar vacc1a(age, female, ily), R-loop vacc1(age, female, ily), and vectorised vacc2(age, female, ily) using ifelse(), pmax(), and pmin(), simulate n <- 1000 observations from set.seed(1), and verify with all.equal() in a tibble that both vacc2() and vacc3() match vacc1(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-7-answer
+#| echo: true
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+n <- 1000
+age <- rnorm(n, mean = 50, sd = 10)
+female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+
+tibble(
+  vec_matches = all.equal(vacc1(age, female, ily), vacc2(age, female, ily)),
+  cpp_matches = all.equal(vacc1(age, female, ily), vacc3(age, female, ily))
+)
+```
+
+###
+
+Checking equivalence with `all.equal()` before timing is critical whenever you translate mathematical formulas across languages. The original blog post behind this case study omitted that check and accidentally wrote `0.004` instead of `0.04` inside `exp()` in C++.
+
+### Exercise 8
+
+Keep `vacc1a()`, `vacc1()`, and `vacc2()` in that working chunk, raise `n <- 10000` (with `set.seed(1)`), and benchmark `r_loop = vacc1(age, female, ily)`, `r_vec = vacc2(age, female, ily)`, and `cpp_loop = vacc3(age, female, ily)` with `mark(..., min_iterations = 5)[c("expression", "median", "mem_alloc")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-8
+#| echo: false
+learnr2::question(
+  "Keep vacc1a(), vacc1(), and vacc2() in that working chunk, raise n <- 10000 (with set.seed(1)), and benchmark r_loop = vacc1(age, female, ily), r_vec = vacc2(age, female, ily), and cpp_loop = vacc3(age, female, ily) with mark(..., min_iterations = 5)[c(\"expression\", \"median\", \"mem_alloc\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-8-answer
+#| echo: true
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+n <- 10000
+age <- rnorm(n, mean = 50, sd = 10)
+female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+
+mark(
+  r_loop = vacc1(age, female, ily),
+  r_vec = vacc2(age, female, ily),
+  cpp_loop = vacc3(age, female, ily),
+  min_iterations = 5
+)[c("expression", "median", "mem_alloc")]
+```
+
+###
+
+Vectorising in R (`r_vec`) gives a huge speedup over `r_loop`, yet `cpp_loop` is roughly three times faster still than `r_vec` and well over a hundred times faster than `r_loop`. Look at `mem_alloc` to see why: `vacc2()` allocates `821 KB` to store roughly ten intermediate vectors of length 10,000, whereas `vacc3()` allocates only `78.2 KB` for its single output vector.
+
+### Exercise 9
+
+Measure how all three implementations scale across sample sizes `c(500L, 1000L, 2500L, 5000L, 10000L)` using `map()` and `list_rbind()` from **[purrr](https://purrr.tidyverse.org/)**. Keep `vacc1a()`, `vacc1()`, and `vacc2()`, set `set.seed(1)`, benchmark `"R loop"`, `"Vectorised R"`, and `"Rcpp loop"` with `iterations = 10` at each `n`, and print all 15 rows of `n`, `method`, `median_ms = round(as.numeric(bm$median) * 1000, 3)`, and `mem_kb = round(as.numeric(bm$mem_alloc) / 1024, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-9
+#| echo: false
+learnr2::question(
+  "Measure how all three implementations scale across sample sizes c(500L, 1000L, 2500L, 5000L, 10000L) using map() and list_rbind() from purrr. Keep vacc1a(), vacc1(), and vacc2(), set set.seed(1), benchmark \"R loop\", \"Vectorised R\", and \"Rcpp loop\" with iterations = 10 at each n, and print all 15 rows of n, method, median_ms = round(as.numeric(bm$median) * 1000, 3), and mem_kb = round(as.numeric(bm$mem_alloc) / 1024, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-9-answer
+#| echo: true
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+map(c(500L, 1000L, 2500L, 5000L, 10000L), \(n) {
+  age <- rnorm(n, mean = 50, sd = 10)
+  female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+  ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+  bm <- mark(
+    `R loop` = vacc1(age, female, ily),
+    `Vectorised R` = vacc2(age, female, ily),
+    `Rcpp loop` = vacc3(age, female, ily),
+    iterations = 10
+  )
+  tibble(
+    n = n,
+    method = names(bm$expression),
+    median_ms = round(as.numeric(bm$median) * 1000, 3),
+    mem_kb = round(as.numeric(bm$mem_alloc) / 1024, 1)
+  )
+}) |>
+  list_rbind() |>
+  print(n = 15)
+```
+
+###
+
+At every sample size from `1,000` upward, `Vectorised R` allocates `10.5` times the memory of `Rcpp loop` (`82.8 KB` versus `7.9 KB` at `n = 1,000`, scaling to `821 KB` versus `78.2 KB` at `n = 10,000`). Meanwhile, `R loop` allocates only the single output vector once warmed up, yet spends over `99%` of its runtime inside R's function-call and control-flow overhead.
+
+### Exercise 10
+
+Summarize the exact speedup ratios across those five sample sizes using `pivot_wider()` from **[tidyr](https://tidyr.tidyverse.org/)**. Pipe the unrounded `median_ms` grid into `select(n, method, median_ms)`, `pivot_wider(names_from = method, values_from = median_ms)`, and `mutate()` to compute `cpp_vs_r_loop = round(\`R loop\` / \`Rcpp loop\`, 0)` and `cpp_vs_r_vec = round(\`Vectorised R\` / \`Rcpp loop\`, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: standard-template-library-and-case-studies-10
+#| echo: false
+learnr2::question(
+  "Summarize the exact speedup ratios across those five sample sizes using pivot_wider() from tidyr. Pipe the unrounded median_ms grid into select(n, method, median_ms), pivot_wider(names_from = method, values_from = median_ms), and mutate() to compute cpp_vs_r_loop = round(`R loop` / `Rcpp loop`, 0) and cpp_vs_r_vec = round(`Vectorised R` / `Rcpp loop`, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-10-answer
+#| echo: true
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+map(c(500L, 1000L, 2500L, 5000L, 10000L), \(n) {
+  age <- rnorm(n, mean = 50, sd = 10)
+  female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+  ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+  bm <- mark(
+    `R loop` = vacc1(age, female, ily),
+    `Vectorised R` = vacc2(age, female, ily),
+    `Rcpp loop` = vacc3(age, female, ily),
+    iterations = 10
+  )
+  tibble(
+    n = n,
+    method = names(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  pivot_wider(names_from = method, values_from = median_ms) |>
+  mutate(
+    cpp_vs_r_loop = round(`R loop` / `Rcpp loop`, 0),
+    cpp_vs_r_vec = round(`Vectorised R` / `Rcpp loop`, 1)
+  ) |>
+  select(n, cpp_vs_r_loop, cpp_vs_r_vec)
+```
+
+###
+
+Across every sample size from `500` to `10,000`, `Rcpp loop` runs roughly a hundred to two hundred times faster than `R loop` and roughly three to five times faster than `Vectorised R`. That hierarchy reflects the chapter's practical rule: vectorise in R first for the easy `30x` to `50x` win, and rewrite in C++ when loops cannot be vectorised or temporary vector allocations still dominate.
+
+### Exercise 11
+
+Plot the unrounded benchmark curves (`median_ms` against `n`, colored by `method`) as lines with `geom_line()` on a base-10 logarithmic vertical axis (`scale_y_log10()`). Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: standard-template-library-and-case-studies-11
+#| echo: false
+learnr2::question(
+  "Plot the unrounded benchmark curves (median_ms against n, colored by method) as lines with geom_line() on a base-10 logarithmic vertical axis (scale_y_log10()). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-11-answer
+#| echo: true
+#| fig-alt: "Line chart of median execution time in milliseconds on a log-10 y-axis against sample size n from 500 to 10,000 for R loop, Vectorised R, and Rcpp loop. Three rising curves sit in distinct bands: R loop sits two orders of magnitude above Rcpp loop, while Vectorised R sits roughly half an order of magnitude above Rcpp loop."
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+map(c(500L, 1000L, 2500L, 5000L, 10000L), \(n) {
+  age <- rnorm(n, mean = 50, sd = 10)
+  female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+  ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+  bm <- mark(
+    `R loop` = vacc1(age, female, ily),
+    `Vectorised R` = vacc2(age, female, ily),
+    `Rcpp loop` = vacc3(age, female, ily),
+    iterations = 10
+  )
+  tibble(
+    n = n,
+    method = names(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(x = n, y = median_ms, color = method)) +
+  geom_line() +
+  scale_y_log10()
+```
+
+###
+
+On a linear y-axis, sub-millisecond curves for `Vectorised R` and `Rcpp loop` flatten onto the baseline beneath `R loop`'s steep climb, hiding the gap between them. Switching to `scale_y_log10()` turns constant multiplicative speedups into constant vertical spacing, making both the two-order-of-magnitude leap over `R loop` and C++'s edge over `Vectorised R` visible at every sample size.
+
+### Exercise 12
+
+Improve the plot. Add points at each measured `n` with `geom_point()`, order the legend from top to bottom at the right edge with `fct_reorder2(method, n, median_ms)` from **[forcats](https://forcats.tidyverse.org/)**, format the x-axis with `scales::label_comma()` and the log-10 y-axis with `scales::label_number(suffix = " ms")`, and add `theme_minimal()`, a title, human-readable axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: standard-template-library-and-case-studies-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points at each measured n with geom_point(), order the legend from top to bottom at the right edge with fct_reorder2(method, n, median_ms) from forcats, format the x-axis with scales::label_comma() and the log-10 y-axis with scales::label_number(suffix = \" ms\"), and add theme_minimal(), a title, human-readable axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: standard-template-library-and-case-studies-12-answer
+#| echo: true
+#| fig-alt: "Polished line and point chart of median execution time on a log-10 millisecond scale against sample sizes from 500 to 10,000 for R loop, Vectorised R, and Rcpp loop. Rcpp loop runs more than 100 times faster than R loop and roughly 3 times faster than Vectorised R across every sample size."
+vacc1a <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * if (female) 1.25 else 0.75
+  p <- max(0, p)
+  p <- min(1, p)
+  p
+}
+
+vacc1 <- function(age, female, ily) {
+  n <- length(age)
+  out <- numeric(n)
+  for (i in seq_len(n)) {
+    out[i] <- vacc1a(age[i], female[i], ily[i])
+  }
+  out
+}
+
+vacc2 <- function(age, female, ily) {
+  p <- 0.25 + 0.3 * 1 / (1 - exp(0.04 * age)) + 0.1 * ily
+  p <- p * ifelse(female, 1.25, 0.75)
+  p <- pmax(0, p)
+  p <- pmin(1, p)
+  p
+}
+
+set.seed(1)
+map(c(500L, 1000L, 2500L, 5000L, 10000L), \(n) {
+  age <- rnorm(n, mean = 50, sd = 10)
+  female <- sample(c(TRUE, FALSE), n, replace = TRUE)
+  ily <- sample(c(TRUE, FALSE), n, prob = c(0.8, 0.2), replace = TRUE)
+  bm <- mark(
+    `R loop` = vacc1(age, female, ily),
+    `Vectorised R` = vacc2(age, female, ily),
+    `Rcpp loop` = vacc3(age, female, ily),
+    iterations = 10
+  )
+  tibble(
+    n = n,
+    method = names(bm$expression),
+    median_ms = as.numeric(bm$median) * 1000
+  )
+}) |>
+  list_rbind() |>
+  mutate(method = fct_reorder2(method, n, median_ms)) |>
+  ggplot(aes(x = n, y = median_ms, color = method)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_log10(labels = scales::label_number(suffix = " ms")) +
+  theme_minimal() +
+  labs(
+    title = "Execution Time of R Loop, Vectorised R, and Rcpp Loop by Sample Size",
+    subtitle = "Compiled Rcpp runs over 100 times faster than an R loop and roughly 3 times faster\nthan vectorised R by avoiding intermediate vector allocations",
+    x = "Number of simulated individuals",
+    y = "Median runtime (log scale)",
+    color = "Implementation",
+    caption = "Source: Advanced R case study benchmarked with bench::mark()"
+  )
+```
+
+###
+
+`fct_reorder2(method, n, median_ms)` aligns the legend order (`R loop`, `Vectorised R`, `Rcpp loop`) with the vertical order of the three lines at `n = 10,000`, making the chart effortless to read. Across two orders of magnitude in sample size, C++ combines scalar loop clarity with single-vector memory efficiency.
+
+## Summary
+
+This tutorial covered [Chapter 25: Rewriting R code in C++](https://adv-r.hadley.nz/rcpp.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to compile scalar, vector, and missing-value-safe C++ functions with **Rcpp**, use iterators, algorithms, and containers from the C++ Standard Template Library, and benchmark compiled loops against R loops and vectorised R code with **bench**.
+
+To bundle C++ files into an R package so users can run compiled code without configuring C++ build tools themselves, read the vignettes on the [Rcpp homepage](https://www.rcpp.org/) and [*R Packages*](https://r-pkgs.org/). For complete specifications of every STL container and iterator algorithm, consult the [C++ Standard Library reference](https://en.cppreference.com/w/cpp).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/rcpp/blob/main/analysis.qmd
+```
+
+###
+
+Moving standalone C++ code into an R package places `.cpp` files in `src/`, adds `LinkingTo: Rcpp` and `Imports: Rcpp` to `DESCRIPTION`, and runs `compileAttributes()` to generate R wrapper functions automatically. Packaging your C++ code gives you built-in infrastructure for testing, documentation, and cross-platform distribution.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/rcpp/
+```
+
+###
+
+Beyond `sourceCpp()`, **Rcpp** attributes support default function arguments and external C++ dependencies, while **Rcpp** modules wrap C++ classes directly for R. Whenever profiling points to a state-dependent loop or millions of scalar calls that R cannot vectorise, rewriting twenty lines in C++ can cut minutes of runtime down to milliseconds.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "rcpp")
+```

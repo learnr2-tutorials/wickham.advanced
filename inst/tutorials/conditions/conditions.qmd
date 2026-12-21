@@ -1,0 +1,1297 @@
+---
+title: "Conditions"
+subtitle: "Signalling and handling errors, warnings, and messages across New York City flight routes, and recovering weighed Antarctic penguins with custom classed conditions."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 8
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(nycflights13)
+library(palmerpenguins)
+library(lobstr)
+library(testthat)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 8: Conditions](https://adv-r.hadley.nz/conditions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to signal, ignore, and handle errors, warnings, and messages with `tryCatch()` and `withCallingHandlers()`, and how custom condition classes in **[rlang](https://rlang.r-lib.org/)** attach structured metadata that lets batch pipelines recover usable measurements instead of discarding partial records.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `conditions`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Conditions"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named conditions. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Conditions\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+The condition system provides a paired set of tools that allow the author of a function to indicate that something unusual is happening and the user of that function to deal with it. Understanding both roles makes the analyses you record in `analysis.qmd` resilient when real tables contain missing or broken subsets.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **rlang**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[palmerpenguins](https://allisonhorst.github.io/palmerpenguins/)**, **[lobstr](https://lobstr.r-lib.org/)**, and **[testthat](https://testthat.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, nycflights13, palmerpenguins, lobstr, and testthat, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(nycflights13)
+library(palmerpenguins)
+library(lobstr)
+library(testthat)
+```
+
+###
+
+R offers a powerful condition system based on ideas from Common Lisp, and **rlang** builds on base R to signal and inspect structured conditions cleanly. Alongside **lobstr** and **testthat** for inspecting call stacks and condition classes, **nycflights13** and **palmerpenguins** supply real flight and field datasets where incomplete records put condition handlers to work.
+
+## Signalling and handling conditions
+
+Function authors signal errors, warnings, and messages, while callers either ignore them with `try()`, `suppressWarnings()`, and `suppressMessages()` or handle them with `tryCatch()` and `withCallingHandlers()`. This topic builds a route-speed auditor across all 105 destinations in `flights` from **nycflights13** and shows why only calling handlers can count route warnings without aborting 92 valid destinations.
+
+### Exercise 1
+
+Start a new chunk that summarizes `flights` by `dest` using **[dplyr](https://dplyr.tidyverse.org/)** with `n_flights = n()`, `n_completed = sum(!is.na(air_time))`, `n_cancelled = sum(is.na(dep_time))`, `n_diverted = sum(!is.na(dep_time) & is.na(arr_time))`, and `n_missing_air = sum(!is.na(arr_time) & is.na(air_time))`, sorted from smallest `n_completed` to largest. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that summarizes flights by dest using dplyr with n_flights = n(), n_completed = sum(!is.na(air_time)), n_cancelled = sum(is.na(dep_time)), n_diverted = sum(!is.na(dep_time) & is.na(arr_time)), and n_missing_air = sum(!is.na(arr_time) & is.na(air_time)), sorted from smallest n_completed to largest. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-1-answer
+#| echo: true
+flights |>
+  summarize(
+    n_flights = n(),
+    n_completed = sum(!is.na(air_time)),
+    n_cancelled = sum(is.na(dep_time)),
+    n_diverted = sum(!is.na(dep_time) & is.na(arr_time)),
+    n_missing_air = sum(!is.na(arr_time) & is.na(air_time)),
+    .by = dest
+  ) |>
+  arrange(n_completed)
+```
+
+###
+
+There are three conditions that you can signal in code: errors when there is no way for a function to continue, warnings when something has gone wrong yet the function can partially recover, and messages to inform users that an action was performed on their behalf. Across the 105 destinations in `flights`, `LGA` has 0 completed flights (its lone flight was cancelled) and `LEX` has only 1, while larger routes mix completed flights with cancellations, diversions, and landed flights missing `air_time`.
+
+### Exercise 2
+
+Replace the code in that chunk to write `audit_dest(df, quiet = FALSE)`, which computes `valid <- !is.na(df$air_time)` and `n_valid <- sum(valid)`, then:
+
+1. Calls `abort()` if `n_valid < 2` with `paste0("Need at least 2 completed flights, not ", n_valid, ".")`.
+2. Calls `inform()` when `!quiet` with `paste0("Auditing ", n_valid, " completed flights.")`.
+3. Calls `warn()` separately if `mean(is.na(df$dep_time)) > 0.05` (`"Cancellation rate exceeds 5%."`), if `any(!is.na(df$dep_time) & is.na(df$arr_time))` (`"Departed flights missing arrival time."`), and if `any(!is.na(df$arr_time) & is.na(df$air_time))` (`"Arrived flights missing air time."`).
+4. Returns mean air speed in miles per hour: `mean(df$distance[valid] / (df$air_time[valid] / 60))`.
+
+Call `audit_dest(filter(flights, dest == "ORD"))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write audit_dest(df, quiet = FALSE), which computes valid <- !is.na(df$air_time) and n_valid <- sum(valid), calls abort() if n_valid < 2, calls inform() when !quiet, calls warn() separately for cancellation rate above 5%, departed flights missing arrival time, and arrived flights missing air time, and returns mean(df$distance[valid] / (df$air_time[valid] / 60)). Call audit_dest(filter(flights, dest == \"ORD\")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-2-answer
+#| echo: true
+audit_dest <- function(df, quiet = FALSE) {
+  valid <- !is.na(df$air_time)
+  n_valid <- sum(valid)
+  if (n_valid < 2) {
+    abort(paste0("Need at least 2 completed flights, not ", n_valid, "."))
+  }
+  if (!quiet) {
+    inform(paste0("Auditing ", n_valid, " completed flights."))
+  }
+  if (mean(is.na(df$dep_time)) > 0.05) {
+    warn("Cancellation rate exceeds 5%.")
+  }
+  if (any(!is.na(df$dep_time) & is.na(df$arr_time))) {
+    warn("Departed flights missing arrival time.")
+  }
+  if (any(!is.na(df$arr_time) & is.na(df$air_time)) ) {
+    warn("Arrived flights missing air time.")
+  }
+  mean(df$distance[valid] / (df$air_time[valid] / 60))
+}
+
+audit_dest(filter(flights, dest == "ORD"))
+```
+
+###
+
+Unlike base R's `stop()` and `warning()`, **rlang**'s `abort()` and `warn()` omit the triggering call by default, while `inform()` acts like `message()` as a side-channel distinct from `cat()` and respects a `quiet = TRUE` flag. On Chicago O'Hare (`ORD`), `audit_dest()` displays `"Auditing 16566 completed flights."` immediately, signals two warnings, and returns a mean air speed of 381.1 mph.
+
+### Exercise 3
+
+Keep `audit_dest()` and replace the call at the bottom to test R's three condition-ignoring wrappers: set `lga_mph <- NA_real_`, run `try(lga_mph <- audit_dest(filter(flights, dest == "LGA")), silent = TRUE)`, and return a one-row tibble with `lga_mph` and `ord_mph = round(suppressMessages(suppressWarnings(audit_dest(filter(flights, dest == "ORD")))), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-3
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the call at the bottom to test R's three condition-ignoring wrappers: set lga_mph <- NA_real_, run try(lga_mph <- audit_dest(filter(flights, dest == \"LGA\")), silent = TRUE), and return a one-row tibble with lga_mph and ord_mph = round(suppressMessages(suppressWarnings(audit_dest(filter(flights, dest == \"ORD\")))), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-3-answer
+#| echo: true
+lga_mph <- NA_real_
+try(lga_mph <- audit_dest(filter(flights, dest == "LGA")), silent = TRUE)
+
+tibble(
+  lga_mph = lga_mph,
+  ord_mph = round(
+    suppressMessages(suppressWarnings(audit_dest(filter(flights, dest == "ORD")))),
+    1
+  )
+)
+```
+
+###
+
+Assigning inside `try(..., silent = TRUE)` defines a fallback value when code fails because the argument is evaluated in the calling environment, while `suppressWarnings()` and `suppressMessages()` silence every warning and message in a block. Those wrappers leave `lga_mph` at `NA` and return `ORD`'s 381.1 mph cleanly, though they are heavy-handed because they discard every warning without recording what happened.
+
+### Exercise 4
+
+Keep `audit_dest()` and replace the test lines at the bottom to inspect condition objects directly with `catch_cnd()`: capture `cnd_stop <- catch_cnd(stop("No completed flights", call. = FALSE))` and `cnd_abort <- catch_cnd(audit_dest(filter(flights, dest == "LGA")))`. Return a two-row tibble comparing `signaller = c("stop()", "abort()")`, `classes` (`paste(class(...), collapse = ", ")`), `fields` (`paste(names(...), collapse = ", ")`), and `msg` (`conditionMessage(...)`). Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-4
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the test lines at the bottom to inspect condition objects directly with catch_cnd(): capture cnd_stop <- catch_cnd(stop(\"No completed flights\", call. = FALSE)) and cnd_abort <- catch_cnd(audit_dest(filter(flights, dest == \"LGA\"))). Return a two-row tibble comparing signaller = c(\"stop()\", \"abort()\"), classes (paste(class(...), collapse = \", \")), fields (paste(names(...), collapse = \", \")), and msg (conditionMessage(...)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-4-answer
+#| echo: true
+cnd_stop <- catch_cnd(stop("No completed flights", call. = FALSE))
+cnd_abort <- catch_cnd(audit_dest(filter(flights, dest == "LGA")))
+
+tibble(
+  signaller = c("stop()", "abort()"),
+  classes = c(
+    paste(class(cnd_stop), collapse = ", "),
+    paste(class(cnd_abort), collapse = ", ")
+  ),
+  fields = c(
+    paste(names(cnd_stop), collapse = ", "),
+    paste(names(cnd_abort), collapse = ", ")
+  ),
+  msg = c(conditionMessage(cnd_stop), conditionMessage(cnd_abort))
+)
+```
+
+###
+
+Built-in conditions are S3 lists containing a `message` extracted with `conditionMessage()`, a `call` extracted with `conditionCall()`, and a `class` character vector that determines which handlers match. Inspecting both objects with `catch_cnd()` shows that `abort()` replaces `simpleError` with `rlang_error` and adds `trace`, `parent`, and `rlang` fields alongside `"Need at least 2 completed flights, not 0."`.
+
+### Exercise 5
+
+Keep `audit_dest()` and replace the bottom lines to test exiting handlers in `tryCatch()`. Return a list with three elements: `lga` catching `error = function(cnd) NA_real_` on `"LGA"`, `anc` catching `error = function(cnd) NA_real_` on `"ANC"` (rounded to 1 decimal place), and `dca_trap` catching `warning = function(cnd) conditionMessage(cnd)` on `audit_dest(filter(flights, dest == "DCA"), quiet = TRUE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-5
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the bottom lines to test exiting handlers in tryCatch(). Return a list with three elements: lga catching error = function(cnd) NA_real_ on \"LGA\", anc catching error = function(cnd) NA_real_ on \"ANC\" (rounded to 1 decimal place), and dca_trap catching warning = function(cnd) conditionMessage(cnd) on audit_dest(filter(flights, dest == \"DCA\"), quiet = TRUE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-5-answer
+#| echo: true
+list(
+  lga = tryCatch(
+    error = function(cnd) NA_real_,
+    audit_dest(filter(flights, dest == "LGA"), quiet = TRUE)
+  ),
+  anc = round(
+    tryCatch(
+      error = function(cnd) NA_real_,
+      audit_dest(filter(flights, dest == "ANC"), quiet = TRUE)
+    ),
+    1
+  ),
+  dca_trap = tryCatch(
+    warning = function(cnd) conditionMessage(cnd),
+    audit_dest(filter(flights, dest == "DCA"), quiet = TRUE)
+  )
+)
+```
+
+###
+
+The handlers set up by `tryCatch()` are called exiting handlers because after a condition is signalled, control passes to the handler and never returns to the original code. That suits errors—turning `LGA` into `NA` while Anchorage (`ANC`) returns 490.0 mph—whereas an exiting `warning` handler aborts Washington National (`DCA`) at `"Cancellation rate exceeds 5%."` before `audit_dest()` can check the remaining anomalies or compute a speed.
+
+### Exercise 6
+
+Keep `audit_dest()` and replace the bottom lines to handle `"DCA"` with `withCallingHandlers()` instead. Initialize `dca_warns <- character()`, wrap `audit_dest(filter(flights, dest == "DCA"), quiet = TRUE)` in `withCallingHandlers()` whose `warning` handler appends `conditionMessage(cnd)` to `dca_warns` with `<<-` and muffles the signal with `cnd_muffle(cnd)`, and return `list(mph = round(dca_mph, 1), n_warnings = length(dca_warns), warnings = dca_warns)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-6
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the bottom lines to handle \"DCA\" with withCallingHandlers() instead. Initialize dca_warns <- character(), wrap audit_dest(filter(flights, dest == \"DCA\"), quiet = TRUE) in withCallingHandlers() whose warning handler appends conditionMessage(cnd) to dca_warns with <<- and muffles the signal with cnd_muffle(cnd), and return list(mph = round(dca_mph, 1), n_warnings = length(dca_warns), warnings = dca_warns). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-6-answer
+#| echo: true
+dca_warns <- character()
+dca_mph <- withCallingHandlers(
+  warning = function(cnd) {
+    dca_warns <<- c(dca_warns, conditionMessage(cnd))
+    cnd_muffle(cnd)
+  },
+  audit_dest(filter(flights, dest == "DCA"), quiet = TRUE)
+)
+
+list(
+  mph = round(dca_mph, 1),
+  n_warnings = length(dca_warns),
+  warnings = dca_warns
+)
+```
+
+###
+
+By contrast, `withCallingHandlers()` defines calling handlers where code execution continues normally once the handler returns, and `cnd_muffle()` stops the warning from bubbling up to the default console handler. Because the return value of a calling handler is ignored, modifying `dca_warns` in place with `<<-` captures all 3 warnings on `DCA` while letting `audit_dest()` finish and return 280.8 mph.
+
+### Exercise 7
+
+Keep `audit_dest()` and replace the bottom lines to compare the call stacks of calling and exiting handlers with `cst()` from **lobstr**. Define `f <- function() g()`, `g <- function() h()`, and `h <- function() inform("Auditing route")`, then call `withCallingHandlers()` on `f()` with a `message` handler that runs `cst()` and `cnd_muffle(cnd)`, followed by `tryCatch(f(), message = function(cnd) cst())`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-7
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the bottom lines to compare the call stacks of calling and exiting handlers with cst() from lobstr. Define f <- function() g(), g <- function() h(), and h <- function() inform(\"Auditing route\"), then call withCallingHandlers() on f() with a message handler that runs cst() and cnd_muffle(cnd), followed by tryCatch(f(), message = function(cnd) cst()). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-7-answer
+#| echo: true
+f <- function() g()
+g <- function() h()
+h <- function() inform("Auditing route")
+
+withCallingHandlers(
+  f(),
+  message = function(cnd) {
+    cst()
+    cnd_muffle(cnd)
+  }
+)
+
+tryCatch(
+  f(),
+  message = function(cnd) cst()
+)
+```
+
+###
+
+Calling handlers are called in the context of the call that signalled the condition, whereas exiting handlers are called in the context of `tryCatch()`. In the first tree `f()`, `g()`, `h()`, and `inform()` remain active on the stack when `cst()` runs, while in the second tree the stack has already unwound back to `tryCatch()`.
+
+### Exercise 8
+
+Keep `audit_dest()` and replace the bottom lines to audit all 105 destinations in `flights`. Nest `flights` with `nest(.by = dest)`, use `map()` from **[purrr](https://purrr.tidyverse.org/)** to run `audit_dest(df, quiet = TRUE)` inside an outer `tryCatch(error = function(cnd) NA_real_, ...)` wrapping an inner `withCallingHandlers()` that counts muffled warnings into `n_warn`, and unnest a summary tibble `dest_audit` with `n_flights = nrow(df)`, `distance = median(df$distance)`, `mean_mph`, and `warnings = n_warn`. Print the rows of `dest_audit` where `is.na(mean_mph)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-8
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and replace the bottom lines to audit all 105 destinations in flights. Nest flights with nest(.by = dest), use map() from purrr to run audit_dest(df, quiet = TRUE) inside an outer tryCatch(error = function(cnd) NA_real_, ...) wrapping an inner withCallingHandlers() that counts muffled warnings into n_warn, and unnest a summary tibble dest_audit with n_flights = nrow(df), distance = median(df$distance), mean_mph, and warnings = n_warn. Print the rows of dest_audit where is.na(mean_mph). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-8-answer
+#| echo: true
+dest_audit <- flights |>
+  nest(.by = dest) |>
+  mutate(
+    summary = map(data, \(df) {
+      n_warn <- 0L
+      mph <- tryCatch(
+        error = function(cnd) NA_real_,
+        withCallingHandlers(
+          warning = function(cnd) {
+            n_warn <<- n_warn + 1L
+            cnd_muffle(cnd)
+          },
+          audit_dest(df, quiet = TRUE)
+        )
+      )
+      tibble(
+        n_flights = nrow(df),
+        distance = median(df$distance),
+        mean_mph = mph,
+        warnings = n_warn
+      )
+    })
+  ) |>
+  select(-data) |>
+  unnest(summary)
+
+filter(dest_audit, is.na(mean_mph))
+```
+
+###
+
+Layering `withCallingHandlers()` inside `tryCatch()` pairs each handler type with its natural job: calling handlers count and muffle warnings in place, while the outer exiting handler converts fatal errors to `NA`. Out of all 105 destinations, only Lexington (`LEX`, 1 flight at 604 miles) and LaGuardia (`LGA`, 1 cancelled flight at 17 miles) fail validation.
+
+### Exercise 9
+
+Keep `audit_dest()` and `dest_audit`, and replace `filter(dest_audit, is.na(mean_mph))` with a summary of the 103 valid routes (`!is.na(mean_mph)`) grouped by `warnings`: compute `n_dests = n()`, `median_dist = round(median(distance))`, and `mean_mph = round(mean(mean_mph), 1)`, sorted by `warnings`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-9
+#| echo: false
+learnr2::question(
+  "Keep audit_dest() and dest_audit, and replace filter(dest_audit, is.na(mean_mph)) with a summary of the 103 valid routes (!is.na(mean_mph)) grouped by warnings: compute n_dests = n(), median_dist = round(median(distance)), and mean_mph = round(mean(mean_mph), 1), sorted by warnings. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-9-answer
+#| echo: true
+dest_audit |>
+  filter(!is.na(mean_mph)) |>
+  summarize(
+    n_dests = n(),
+    median_dist = round(median(distance)),
+    mean_mph = round(mean(mean_mph), 1),
+    .by = warnings
+  ) |>
+  arrange(warnings)
+```
+
+###
+
+Had we caught warnings with an exiting `tryCatch()` instead of `withCallingHandlers()`, 92 of the 103 valid destinations (`24 + 55 + 13`) would have aborted before computing a speed. Counting muffled warnings uncovers a sharp distance gradient: the 11 zero-warning routes sit at a median distance of 1,826 miles and average 426.4 mph, whereas the 13 three-warning routes sit at a median of 569 miles and average 372.2 mph.
+
+### Exercise 10
+
+Replace that summary table to pipe `filter(dest_audit, !is.na(mean_mph))` into **[ggplot2](https://ggplot2.tidyverse.org/)**, plotting `distance` on the x-axis against `mean_mph` on the y-axis with `geom_point()` colored by `factor(warnings)`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: signalling-and-handling-conditions-10
+#| echo: false
+learnr2::question(
+  "Replace that summary table to pipe filter(dest_audit, !is.na(mean_mph)) into ggplot2, plotting distance on the x-axis against mean_mph on the y-axis with geom_point() colored by factor(warnings). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-10-answer
+#| echo: true
+#| fig-alt: "Scatter plot of route distance in miles against mean air speed in miles per hour for 103 NYC destinations, colored by warning count from 0 to 3. Air speed climbs steeply from 176.5 mph at 94 miles up toward 490 mph beyond 3,000 miles, while all 13 destinations with 3 warnings sit at or below 1,325 miles."
+dest_audit |>
+  filter(!is.na(mean_mph)) |>
+  ggplot(aes(x = distance, y = mean_mph, color = factor(warnings))) +
+  geom_point()
+```
+
+###
+
+Air speed rises sharply with distance because climb, approach, and air-traffic vectors consume a much larger fraction of flight time on 94-mile hops like Philadelphia (`PHL`, 176.5 mph) than on 3,370-mile flights to Anchorage (`ANC`, 490.0 mph). Every single three-warning destination lies at or below 1,325 miles, where high-frequency regional jets experience > 5% cancellations alongside diversions and missing arrival logs.
+
+### Exercise 11
+
+Improve the plot. Add a reference trend curve across all routes with `geom_smooth(aes(group = 1), method = "loess", formula = y ~ x, se = FALSE, color = "grey50", linewidth = 0.7)`, format the axes with `scales::label_comma(suffix = " mi")` and `scales::label_number(suffix = " mph")` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a title, a takeaway subtitle, axis and legend labels, and a source caption noting `n = 103 of 105 destinations`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: signalling-and-handling-conditions-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a reference trend curve across all routes with geom_smooth(aes(group = 1), method = \"loess\", formula = y ~ x, se = FALSE, color = \"grey50\", linewidth = 0.7), format the axes with scales::label_comma(suffix = \" mi\") and scales::label_number(suffix = \" mph\") from scales, and add theme_minimal(), a title, a takeaway subtitle, axis and legend labels, and a source caption noting n = 103 of 105 destinations. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: signalling-and-handling-conditions-11-answer
+#| echo: true
+#| fig-alt: "Polished scatter plot with loess trend line showing mean air speed in mph versus route distance in miles across 103 of 105 NYC flight destinations, colored by operational warning count (0 to 3). All 13 three-warning routes cluster between 213 and 1,325 miles, while zero-warning routes sit mainly on long-haul western corridors with a median distance of 1,826 miles."
+dest_audit |>
+  filter(!is.na(mean_mph)) |>
+  ggplot(aes(x = distance, y = mean_mph, color = factor(warnings))) +
+  geom_smooth(
+    aes(group = 1),
+    method = "loess",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey50",
+    linewidth = 0.7
+  ) +
+  geom_point(size = 2.3, alpha = 0.9) +
+  scale_x_continuous(labels = scales::label_comma(suffix = " mi")) +
+  scale_y_continuous(labels = scales::label_number(suffix = " mph")) +
+  theme_minimal() +
+  labs(
+    title = "Air Speed and Data-Quality Warnings Across NYC Flight Routes",
+    subtitle = "All 13 routes triggering three warnings lie within 1,325 miles, while zero-warning routes\ncluster on long-haul corridors (median 1,826 miles, mean 426.4 mph)",
+    x = "Route distance",
+    y = "Mean air speed",
+    color = "Warnings",
+    caption = "Source: nycflights13 package (2013, n = 103 of 105 destinations, excluding LGA and LEX)"
+  )
+```
+
+###
+
+Stating `n = 103 of 105 destinations` in the caption records the exact two routes caught by `tryCatch()`, while the smooth curve shows that three-warning routes fly slower primarily because regional hubs sit closer to New York (213 to 1,325 miles) rather than flying below the distance curve.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Audit flight route speeds and warning counts
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: signalling-and-handling-conditions-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Audit flight route speeds and warning counts In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+4c91e3a (HEAD -> main, origin/main) Audit flight route speeds and warning counts
+b19d204 Load packages in analysis.qmd
+7a3e811 Initial commit
+```
+
+###
+
+When tracking down an unexpected warning interactively, setting `options(warn = 2)` turns warnings into errors temporarily before `options(warn = 0)` restores default caching. Committing explicit `withCallingHandlers()` pipelines goes further by turning ephemeral console warnings into reproducible summary columns.
+
+## Custom conditions and applications
+
+Built-in conditions carry only a text message and a call, forcing handlers to rely on fragile string matching, whereas `abort()` lets you attach custom S3 subclasses and structured metadata fields. This topic builds custom condition constructors and handler patterns (`fail_with()`, `safety()`, `warning2error()`, `catch_cnds()`, and `signal()`) to audit all 344 Antarctic penguin field records in `palmerpenguins::penguins_raw`, recovering 52 weighed birds that failed DNA-sex, blood-isotope, or nest-clutch checks.
+
+### Exercise 1
+
+Start a new chunk that prints `palmerpenguins::penguins_raw` and then summarizes `n_rows = n()`, `na_mass = sum(is.na(\`Body Mass (g)\`))`, `na_sex = sum(is.na(Sex))`, `na_isotopes = sum(is.na(\`Delta 15 N (o/oo)\`) | is.na(\`Delta 13 C (o/oo)\`))`, `incomplete_clutch = sum(\`Clutch Completion\` == "No")`, and `has_comment = sum(!is.na(Comments))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that prints palmerpenguins::penguins_raw and then summarizes n_rows = n(), na_mass = sum(is.na(`Body Mass (g)`)), na_sex = sum(is.na(Sex)), na_isotopes = sum(is.na(`Delta 15 N (o/oo)`) | is.na(`Delta 13 C (o/oo)`)), incomplete_clutch = sum(`Clutch Completion` == \"No\"), and has_comment = sum(!is.na(Comments)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-1-answer
+#| echo: true
+palmerpenguins::penguins_raw
+
+palmerpenguins::penguins_raw |>
+  summarize(
+    n_rows = n(),
+    na_mass = sum(is.na(`Body Mass (g)`)),
+    na_sex = sum(is.na(Sex)),
+    na_isotopes = sum(is.na(`Delta 15 N (o/oo)`) | is.na(`Delta 13 C (o/oo)`)),
+    incomplete_clutch = sum(`Clutch Completion` == "No"),
+    has_comment = sum(!is.na(Comments))
+  )
+```
+
+###
+
+Most R functions generate built-in conditions containing only `message` and `call`, which makes detecting specific failure modes error-prone when messages change or get translated. Across all 344 field records in `palmerpenguins::penguins_raw`, 54 rows carry field comments explaining 2 missing body weights, 11 missing DNA-sex entries, 14 missing isotope assays, and 36 incomplete clutches.
+
+### Exercise 2
+
+Replace the code in that chunk to write a custom condition helper `abort_penguin(subclass, message, species, island, mass_g = NA_real_)` calling `abort(message, class = c(subclass, "error_penguin"), species = species, island = island, mass_g = mass_g)`. Below it, write `parse_penguin(species, island, mass_g, sex, d15n, d13c, clutch)`, which extracts `sp <- word(species, 1)` from **[stringr](https://stringr.tidyverse.org/)** and checks in order:
+
+1. `is.na(mass_g)` → `"error_unmeasured"` (`mass_g = NA_real_`)
+2. `is.na(sex)` → `"error_missing_sex"` (passing `mass_g`)
+3. `is.na(d15n) || is.na(d13c)` → `"error_missing_isotope"` (passing `mass_g`)
+4. `clutch == "No"` → `"error_incomplete_clutch"` (passing `mass_g`)
+
+before returning `list(species = sp, island = island, mass_g = mass_g)`. Catch row 1 of `palmerpenguins::penguins_raw` in `err1 <- catch_cnd(...)` and print `class(err1)` and `err1[c("message", "species", "island", "mass_g")]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to write abort_penguin(subclass, message, species, island, mass_g = NA_real_) calling abort(message, class = c(subclass, \"error_penguin\"), species = species, island = island, mass_g = mass_g) and parse_penguin(species, island, mass_g, sex, d15n, d13c, clutch) checking is.na(mass_g), is.na(sex), is.na(d15n) || is.na(d13c), and clutch == \"No\" in order before returning list(species = sp, island = island, mass_g = mass_g). Catch row 1 of palmerpenguins::penguins_raw in err1 <- catch_cnd(...) and print class(err1) and err1[c(\"message\", \"species\", \"island\", \"mass_g\")]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-2-answer
+#| echo: true
+abort_penguin <- function(subclass, message, species, island, mass_g = NA_real_) {
+  abort(
+    message,
+    class = c(subclass, "error_penguin"),
+    species = species,
+    island = island,
+    mass_g = mass_g
+  )
+}
+
+parse_penguin <- function(species, island, mass_g, sex, d15n, d13c, clutch) {
+  sp <- word(species, 1)
+  if (is.na(mass_g)) {
+    abort_penguin("error_unmeasured", paste0(sp, " on ", island, " was not weighed."), sp, island)
+  }
+  if (is.na(sex)) {
+    abort_penguin("error_missing_sex", paste0(sp, " on ", island, " is missing DNA sex."), sp, island, mass_g)
+  }
+  if (is.na(d15n) || is.na(d13c)) {
+    abort_penguin("error_missing_isotope", paste0(sp, " on ", island, " is missing blood isotopes."), sp, island, mass_g)
+  }
+  if (clutch == "No") {
+    abort_penguin("error_incomplete_clutch", paste0(sp, " on ", island, " had an incomplete clutch."), sp, island, mass_g)
+  }
+  list(species = sp, island = island, mass_g = mass_g)
+}
+
+raw_p <- palmerpenguins::penguins_raw
+err1 <- catch_cnd(
+  parse_penguin(
+    raw_p$Species[1], raw_p$Island[1], raw_p$`Body Mass (g)`[1],
+    raw_p$Sex[1], raw_p$`Delta 15 N (o/oo)`[1], raw_p$`Delta 13 C (o/oo)`[1],
+    raw_p$`Clutch Completion`[1]
+  )
+)
+
+class(err1)
+err1[c("message", "species", "island", "mass_g")]
+```
+
+###
+
+Custom conditions work just like regular conditions interactively, yet supplying `class` and named metadata arguments to `abort()` stores structured data directly on the condition object for handlers to read. Row 1 of `penguins_raw` signals `"error_missing_isotope"` because not enough blood was drawn for isotopes, while still preserving `species = "Adelie"`, `island = "Torgersen"`, and `mass_g = 3750`.
+
+### Exercise 3
+
+Keep `abort_penguin()`, `parse_penguin()`, `raw_p`, and `err1`, and replace the two print lines at the bottom to catch row 4 (`err4`) and verify both conditions with **testthat**: check `expect_s3_class(err1, "error_missing_isotope")`, `expect_equal(err1$mass_g, 3750)`, and `expect_s3_class(err4, "error_unmeasured")`, then return a tibble with `row = c(1, 4)`, `subclass = c(class(err1)[1], class(err4)[1])`, and `mass_g = c(err1$mass_g, err4$mass_g)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-3
+#| echo: false
+learnr2::question(
+  "Keep abort_penguin(), parse_penguin(), raw_p, and err1, and replace the two print lines at the bottom to catch row 4 (err4) and verify both conditions with testthat: check expect_s3_class(err1, \"error_missing_isotope\"), expect_equal(err1$mass_g, 3750), and expect_s3_class(err4, \"error_unmeasured\"), then return a tibble with row = c(1, 4), subclass = c(class(err1)[1], class(err4)[1]), and mass_g = c(err1$mass_g, err4$mass_g). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-3-answer
+#| echo: true
+err4 <- catch_cnd(
+  parse_penguin(
+    raw_p$Species[4], raw_p$Island[4], raw_p$`Body Mass (g)`[4],
+    raw_p$Sex[4], raw_p$`Delta 15 N (o/oo)`[4], raw_p$`Delta 13 C (o/oo)`[4],
+    raw_p$`Clutch Completion`[4]
+  )
+)
+
+expect_s3_class(err1, "error_missing_isotope")
+expect_equal(err1$mass_g, 3750)
+expect_s3_class(err4, "error_unmeasured")
+
+tibble(
+  row = c(1, 4),
+  subclass = c(class(err1)[1], class(err4)[1]),
+  mass_g = c(err1$mass_g, err4$mass_g)
+)
+```
+
+###
+
+Structured condition objects are much easier to program with in unit tests, because `expect_s3_class()` and metadata assertions stay valid even when user-facing wording evolves. Row 1 passes as an `error_missing_isotope` carrying 3,750 g, whereas row 4 (`"Adult not sampled."`) passes as an `error_unmeasured` carrying `NA`.
+
+### Exercise 4
+
+Keep `abort_penguin()`, `parse_penguin()`, and `raw_p`, and replace the bottom lines to test handler ordering in `tryCatch()` on row 1. Create a one-row tibble comparing `specific_first`—which lists `error_missing_isotope = function(cnd) cnd$mass_g` before `error = function(cnd) NA_real_`—against `generic_first`, which puts `error = function(cnd) NA_real_` before `error_missing_isotope = function(cnd) cnd$mass_g`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-4
+#| echo: false
+learnr2::question(
+  "Keep abort_penguin(), parse_penguin(), and raw_p, and replace the bottom lines to test handler ordering in tryCatch() on row 1. Create a one-row tibble comparing specific_first (listing error_missing_isotope = function(cnd) cnd$mass_g before error = function(cnd) NA_real_) against generic_first (putting error before error_missing_isotope). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-4-answer
+#| echo: true
+run_row1 <- function() {
+  parse_penguin(
+    raw_p$Species[1], raw_p$Island[1], raw_p$`Body Mass (g)`[1],
+    raw_p$Sex[1], raw_p$`Delta 15 N (o/oo)`[1], raw_p$`Delta 13 C (o/oo)`[1],
+    raw_p$`Clutch Completion`[1]
+  )
+}
+
+tibble(
+  specific_first = tryCatch(
+    error_missing_isotope = function(cnd) cnd$mass_g,
+    error = function(cnd) NA_real_,
+    run_row1()$mass_g
+  ),
+  generic_first = tryCatch(
+    error = function(cnd) NA_real_,
+    error_missing_isotope = function(cnd) cnd$mass_g,
+    run_row1()$mass_g
+  )
+)
+```
+
+###
+
+When using `tryCatch()` with multiple handlers and custom classes, the first handler to match any class in the signal's class vector is called, not the best match. Putting `error_missing_isotope` first recovers 3,750 g from row 1, whereas putting `error` first intercepts every error subclass and returns `NA`.
+
+### Exercise 5
+
+Keep `abort_penguin()`, `parse_penguin()`, `raw_p`, and `run_row1()`, and add the two `tryCatch()` wrappers from Chapter 8's applications: `fail_with(expr, value = NULL)` returning `value` on `error`, and `safety(expr)` returning `list(result = expr, error = NULL)` on success or `list(result = NULL, error = cnd)` on `error`. Print `fail_with(run_row1()$mass_g, NA_real_)`, `str(safety(run_row1()), max.level = 1)`, and `str(safety(parse_penguin(raw_p$Species[2], raw_p$Island[2], raw_p$`Body Mass (g)`[2], raw_p$Sex[2], raw_p$`Delta 15 N (o/oo)`[2], raw_p$`Delta 13 C (o/oo)`[2], raw_p$`Clutch Completion`[2])))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-5
+#| echo: false
+learnr2::question(
+  "Keep abort_penguin(), parse_penguin(), raw_p, and run_row1(), and add fail_with(expr, value = NULL) returning value on error, and safety(expr) returning list(result = expr, error = NULL) on success or list(result = NULL, error = cnd) on error. Print fail_with(run_row1()$mass_g, NA_real_), str(safety(run_row1()), max.level = 1), and str(safety(parse_penguin(...))) on row 2. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-5-answer
+#| echo: true
+fail_with <- function(expr, value = NULL) {
+  tryCatch(
+    error = function(cnd) value,
+    expr
+  )
+}
+
+safety <- function(expr) {
+  tryCatch(
+    error = function(cnd) list(result = NULL, error = cnd),
+    list(result = expr, error = NULL)
+  )
+}
+
+fail_with(run_row1()$mass_g, NA_real_)
+str(safety(run_row1()), max.level = 1)
+str(
+  safety(
+    parse_penguin(
+      raw_p$Species[2], raw_p$Island[2], raw_p$`Body Mass (g)`[2],
+      raw_p$Sex[2], raw_p$`Delta 15 N (o/oo)`[2], raw_p$`Delta 13 C (o/oo)`[2],
+      raw_p$`Clutch Completion`[2]
+    )
+  )
+)
+```
+
+###
+
+`fail_with()` returns a default value on failure, whereas `safety()`—the pattern underlying `safely()` in **purrr**—always returns a paired `result` and `error` list so callers never lose the condition object. Row 2 fills `result` with `"Adelie"`, `"Torgersen"`, and `3800` alongside `error = NULL`, while row 1 stores `result = NULL` alongside the full `error_missing_isotope` condition in `error`.
+
+### Exercise 6
+
+Start a second chunk to test resignalling and condition recording from Chapter 8's applications. Write `warning2error(expr)` using `withCallingHandlers()` to promote any `warning` to `abort(conditionMessage(cnd))`, and `catch_cnds(expr)` combining an outer `tryCatch(error = ...)` with an inner `withCallingHandlers(message = ..., warning = ...)` that appends each condition to `conds` with `<<-` and muffles non-errors with `cnd_muffle()`. Run `catch_cnds()` on a three-line block calling `inform("Starting batch")`, `warning2error(warn("Partial clutch"))`, and `inform("Never reached")`, then display a tibble of `class = map_chr(cnds, \(x) class(x)[1])` and `message = map_chr(cnds, conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-6
+#| echo: false
+learnr2::question(
+  "Start a second chunk to test resignalling and condition recording. Write warning2error(expr) using withCallingHandlers() to promote any warning to abort(conditionMessage(cnd)), and catch_cnds(expr) combining an outer tryCatch(error = ...) with an inner withCallingHandlers(message = ..., warning = ...) that appends each condition to conds with <<- and muffles non-errors with cnd_muffle(). Run catch_cnds() on a three-line block calling inform(\"Starting batch\"), warning2error(warn(\"Partial clutch\")), and inform(\"Never reached\"), then display a tibble of class and message. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-6-answer
+#| echo: true
+warning2error <- function(expr) {
+  withCallingHandlers(
+    warning = function(cnd) abort(conditionMessage(cnd)),
+    expr
+  )
+}
+
+catch_cnds <- function(expr) {
+  conds <- list()
+  add_cond <- function(cnd) {
+    conds <<- append(conds, list(cnd))
+    cnd_muffle(cnd)
+  }
+  tryCatch(
+    error = function(cnd) {
+      conds <<- append(conds, list(cnd))
+    },
+    withCallingHandlers(
+      message = add_cond,
+      warning = add_cond,
+      expr
+    )
+  )
+  conds
+}
+
+cnds <- catch_cnds({
+  inform("Starting batch")
+  warning2error(warn("Partial clutch"))
+  inform("Never reached")
+})
+
+tibble(
+  class = map_chr(cnds, \(x) class(x)[1]),
+  message = map_chr(cnds, conditionMessage)
+)
+```
+
+###
+
+`warning2error()` behaves like `options(warn = 2)` scoped safely to a single expression, while `catch_cnds()` records every message, warning, and final error into a list, the core mechanism that powers chunk evaluation in **[knitr](https://yihui.org/knitr/)**. Promoting `"Partial clutch"` from a warning to `rlang_error` exits the block immediately after two recorded signals so `"Never reached"` never executes.
+
+### Exercise 7
+
+Replace the code in that second chunk to test custom conditions that have no default handler. Write `log_event <- function(msg, level = "info") signal(msg, class = "log", level = level)`, initialize `logs <- character()`, and use `withCallingHandlers()` with a `log` handler appending `paste0("[", cnd$level, "] ", cnd$message)` to `logs` with `<<-` around `log_event("Loaded 344 penguins")` and `log_event("2 unmeasured adults", level = "warn")`. Return `list(silent_is_null = is.null(log_event("Silent check")), logs = logs)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that second chunk to test custom conditions that have no default handler. Write log_event <- function(msg, level = \"info\") signal(msg, class = \"log\", level = level), initialize logs <- character(), and use withCallingHandlers() with a log handler appending paste0(\"[\", cnd$level, \"] \", cnd$message) to logs with <<- around log_event(\"Loaded 344 penguins\") and log_event(\"2 unmeasured adults\", level = \"warn\"). Return list(silent_is_null = is.null(log_event(\"Silent check\")), logs = logs). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-7-answer
+#| echo: true
+log_event <- function(msg, level = "info") {
+  signal(msg, class = "log", level = level)
+}
+
+logs <- character()
+withCallingHandlers(
+  log = function(cnd) {
+    logs <<- c(logs, paste0("[", cnd$level, "] ", cnd$message))
+  },
+  {
+    log_event("Loaded 344 penguins")
+    log_event("2 unmeasured adults", level = "warn")
+  }
+)
+
+list(
+  silent_is_null = is.null(log_event("Silent check")),
+  logs = logs
+)
+```
+
+###
+
+Signalling a condition with `signal()` that inherits from neither `message`, `warning`, nor `error` has no effect at all unless a caller explicitly registers a matching handler. Bare calls to `log_event()` return `NULL` silently (`TRUE`), whereas wrapping the block in a `log` calling handler records `"[info] Loaded 344 penguins"` and `"[warn] 2 unmeasured adults"`.
+
+### Exercise 8
+
+Delete that second scratch chunk and return to the chunk defining `abort_penguin()`, `parse_penguin()`, `raw_p`, and `safety()`. Replace the test lines at the bottom to batch-parse all 344 rows of `raw_p` with `pmap()` into `parsed`, then build `penguin_audit` with `species`, `island`, `status` (`"valid"` when `is.null(x$error)` else `class(x$error)[1]`), `strict_mass` (`NA_real_` on error), and `recovered_mass` (`x$result$mass_g` when valid else `x$error$mass_g`). Count `status` sorted from largest to smallest. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-8
+#| echo: false
+learnr2::question(
+  "Delete that second scratch chunk and return to the chunk defining abort_penguin(), parse_penguin(), raw_p, and safety(). Replace the test lines at the bottom to batch-parse all 344 rows of raw_p with pmap() into parsed, then build penguin_audit with species, island, status (\"valid\" when is.null(x$error) else class(x$error)[1]), strict_mass (NA_real_ on error), and recovered_mass (x$result$mass_g when valid else x$error$mass_g). Count status sorted from largest to smallest. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-8-answer
+#| echo: true
+parsed <- pmap(
+  list(
+    raw_p$Species,
+    raw_p$Island,
+    raw_p$`Body Mass (g)`,
+    raw_p$Sex,
+    raw_p$`Delta 15 N (o/oo)`,
+    raw_p$`Delta 13 C (o/oo)`,
+    raw_p$`Clutch Completion`
+  ),
+  \(sp, isl, m, sx, n15, c13, cl) {
+    safety(parse_penguin(sp, isl, m, sx, n15, c13, cl))
+  }
+)
+
+penguin_audit <- tibble(
+  species = map_chr(parsed, \(x) if (is.null(x$error)) x$result$species else x$error$species),
+  island = map_chr(parsed, \(x) if (is.null(x$error)) x$result$island else x$error$island),
+  status = map_chr(parsed, \(x) if (is.null(x$error)) "valid" else class(x$error)[1]),
+  strict_mass = map_dbl(parsed, \(x) if (is.null(x$error)) x$result$mass_g else NA_real_),
+  recovered_mass = map_dbl(parsed, \(x) if (is.null(x$error)) x$result$mass_g else x$error$mass_g)
+)
+
+count(penguin_audit, status, sort = TRUE)
+```
+
+###
+
+Running `safety(parse_penguin(...))` across all 344 penguins classifies 290 complete records alongside 54 structured failures: 34 `error_incomplete_clutch`, 9 `error_missing_isotope`, 9 `error_missing_sex`, and 2 `error_unmeasured`. Reading `x$error$mass_g` from the condition metadata rescues valid weights for 52 of those 54 failed records, leaving only the 2 unmeasured adults as `NA`.
+
+### Exercise 9
+
+Keep the pipeline building `penguin_audit` and replace `count(penguin_audit, status, sort = TRUE)` with a colony-level summary grouped by `species` and `island`: compute `total = n()`, `n_failed = sum(status != "valid")`, `pct_failed = round(100 * mean(status != "valid"), 1)`, and `n_recovered = sum(status != "valid" & !is.na(recovered_mass))`, sorted from highest `pct_failed` to lowest. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-9
+#| echo: false
+learnr2::question(
+  "Keep the pipeline building penguin_audit and replace count(penguin_audit, status, sort = TRUE) with a colony-level summary grouped by species and island: compute total = n(), n_failed = sum(status != \"valid\"), pct_failed = round(100 * mean(status != \"valid\"), 1), and n_recovered = sum(status != \"valid\" & !is.na(recovered_mass)), sorted from highest pct_failed to lowest. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-9-answer
+#| echo: true
+penguin_audit |>
+  summarize(
+    total = n(),
+    n_failed = sum(status != "valid"),
+    pct_failed = round(100 * mean(status != "valid"), 1),
+    n_recovered = sum(status != "valid" & !is.na(recovered_mass)),
+    .by = c(species, island)
+  ) |>
+  arrange(desc(pct_failed))
+```
+
+###
+
+Strict validation failure rates vary more than sevenfold across colonies, climbing from 4.5% of Adelies on Biscoe Island (2 of 44) to 22.1% of Chinstraps on Dream Island (15 of 68) and 32.7% of Adelies on Torgersen Island (17 of 52). Dropping every failed record would throw away nearly a third of the Torgersen colony, whereas metadata recovery salvages 16 of its 17 flagged birds and all 15 flagged Chinstraps.
+
+### Exercise 10
+
+Replace that colony summary to compare body mass across structured failure reasons: filter `penguin_audit` to `!is.na(recovered_mass)` and summarize `n = n()` and `mean_mass = round(mean(recovered_mass))` by `species` and `status`, sorted by `species` and `mean_mass`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: custom-conditions-and-applications-10
+#| echo: false
+learnr2::question(
+  "Replace that colony summary to compare body mass across structured failure reasons: filter penguin_audit to !is.na(recovered_mass) and summarize n = n() and mean_mass = round(mean(recovered_mass)) by species and status, sorted by species and mean_mass. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-10-answer
+#| echo: true
+penguin_audit |>
+  filter(!is.na(recovered_mass)) |>
+  summarize(
+    n = n(),
+    mean_mass = round(mean(recovered_mass)),
+    .by = c(species, status)
+  ) |>
+  arrange(species, mean_mass)
+```
+
+###
+
+Grouping recovered weights by condition subclass uncovers systematic selection bias: unsexed penguins (`error_missing_sex`) weigh 169 g less than complete records in Adelie (3,540 vs 3,709 g) and 514 g less in Gentoo (4,588 vs 5,102 g). Birds from incomplete clutches (`error_incomplete_clutch`) likewise weigh 189 g less in Chinstrap (3,580 vs 3,769 g) and 191 g less in Gentoo (4,911 vs 5,102 g), so discarding failed records inflates species mass estimates.
+
+### Exercise 11
+
+Set `set.seed(1)` above the plot and replace that summary table to pipe `filter(penguin_audit, !is.na(recovered_mass))` into **ggplot2**, plotting `recovered_mass` on the x-axis against `status` on the y-axis with `geom_jitter(height = 0.15)` and faceting by `species`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: custom-conditions-and-applications-11
+#| echo: false
+learnr2::question(
+  "Set set.seed(1) above the plot and replace that summary table to pipe filter(penguin_audit, !is.na(recovered_mass)) into ggplot2, plotting recovered_mass on the x-axis against status on the y-axis with geom_jitter(height = 0.15) and faceting by species. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-11-answer
+#| echo: true
+#| fig-alt: "Three-panel faceted jitter plot of penguin body mass in grams across four validation status categories (error_incomplete_clutch, error_missing_isotope, error_missing_sex, and valid) for Adelie, Chinstrap, and Gentoo penguins. In every facet, points for error_incomplete_clutch and error_missing_sex shift toward lighter body masses than valid records."
+set.seed(1)
+
+penguin_audit |>
+  filter(!is.na(recovered_mass)) |>
+  ggplot(aes(x = recovered_mass, y = status)) +
+  geom_jitter(height = 0.15) +
+  facet_wrap(~ species)
+```
+
+###
+
+Faceting across the three species puts all 52 metadata-recovered weights right beside the 290 complete records. Even with raw subclass names and shared x-axis scales, the `error_missing_sex` and `error_incomplete_clutch` rows visibly trail the left half of each species' `valid` distribution.
+
+### Exercise 12
+
+Improve the plot while keeping `set.seed(1)`. Recode `status` into ordered human-readable labels (`"Missing DNA sex"`, `"Incomplete clutch"`, `"Missing blood isotope"`, `"Complete record"`), allow free x-axis scales per species with `facet_wrap(~ species, scales = "free_x")`, overlay group means as diamonds with `stat_summary(fun = mean, geom = "point", shape = 18, size = 3.5, color = "firebrick")`, format ticks with `scales::label_comma(suffix = " g")`, and add `theme_minimal()`, a title, a takeaway subtitle, axis labels, and a source caption noting `n = 342 weighed of 344 penguins`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: custom-conditions-and-applications-12
+#| echo: false
+learnr2::question(
+  "Improve the plot while keeping set.seed(1). Recode status into ordered human-readable labels (\"Missing DNA sex\", \"Incomplete clutch\", \"Missing blood isotope\", \"Complete record\"), allow free x-axis scales per species with facet_wrap(~ species, scales = \"free_x\"), overlay group means as diamonds with stat_summary(fun = mean, geom = \"point\", shape = 18, size = 3.5, color = \"firebrick\"), format ticks with scales::label_comma(suffix = \" g\"), and add theme_minimal(), a title, a takeaway subtitle, axis labels, and a source caption noting n = 342 weighed of 344 penguins. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: custom-conditions-and-applications-12-answer
+#| echo: true
+#| fig-alt: "Polished three-panel chart of penguin body mass in grams by validation outcome across Adelie, Chinstrap, and Gentoo penguins (n = 342 weighed of 344), showing individual jittered birds in grey-blue and group means as red diamonds. Unsexed birds average 169 g lighter in Adelie and 514 g lighter in Gentoo than complete records, while incomplete-clutch birds average 189 g lighter in Chinstrap and 191 g lighter in Gentoo."
+set.seed(1)
+
+penguin_audit |>
+  filter(!is.na(recovered_mass)) |>
+  mutate(
+    outcome = factor(
+      status,
+      levels = c(
+        "error_missing_sex",
+        "error_incomplete_clutch",
+        "error_missing_isotope",
+        "valid"
+      ),
+      labels = c(
+        "Missing DNA sex",
+        "Incomplete clutch",
+        "Missing blood isotope",
+        "Complete record"
+      )
+    )
+  ) |>
+  ggplot(aes(x = recovered_mass, y = outcome)) +
+  geom_jitter(height = 0.15, alpha = 0.45, size = 1.8, color = "steelblue4") +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 18,
+    size = 3.5,
+    color = "firebrick"
+  ) +
+  facet_wrap(~ species, scales = "free_x") +
+  scale_x_continuous(labels = scales::label_comma(suffix = " g")) +
+  theme_minimal() +
+  labs(
+    title = "Penguin Body Mass by Validation Outcome Across Species",
+    subtitle = "Metadata-recovered birds with missing DNA sex or incomplete clutches weigh 169 to 514 g\nless on average than complete records, so naive error dropping biases mass upward",
+    x = "Body mass",
+    y = NULL,
+    caption = "Source: palmerpenguins::penguins_raw, Palmer Station LTER, 2007-2009 (n = 342 weighed of 344, 2 unmeasured excluded)"
+  )
+```
+
+###
+
+Freeing the x-axis scale per species makes the leftward shift of the red mean diamonds clear within both ~3,700 g `Adelie` and `Chinstrap` colonies and ~5,100 g `Gentoo` colonies. Attaching `mass_g` to custom `abort()` subclasses lets a batch parser separate the 2 truly unmeasured birds from 52 weighed birds whose failed lab or nest checks correlate with lower body mass.
+
+## Summary
+
+This tutorial covered [Chapter 8: Conditions](https://adv-r.hadley.nz/conditions.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to signal, ignore, and handle errors, warnings, and messages with `tryCatch()` and `withCallingHandlers()`, and how custom condition classes in **rlang** attach structured metadata that lets batch pipelines recover usable measurements instead of discarding partial records.
+
+For practical guidelines on writing clear failure messages that steer users toward a fix, read the [Error messages chapter of the Tidyverse Style Guide](https://style.tidyverse.org/error-messages.html). For modern condition constructors, chained parent errors, and formatted diagnostic bullets, read the **rlang** reference for [`abort()`, `warn()`, and `inform()`](https://rlang.r-lib.org/reference/abort.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/conditions/blob/main/analysis.qmd
+```
+
+###
+
+The best error messages tell users what is wrong and point them in the right direction to fix the problem. Keeping custom condition classes and metadata fields stable as part of your function's contract lets automated handlers and unit tests stay reliable even when you refine user-facing text.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/conditions/
+```
+
+###
+
+When an expression opens temporary files or connections, `tryCatch()` also provides a `finally` block that runs cleanup code regardless of whether the protected expression succeeds or fails. Pairing structured condition classes with clean resource teardown prepares your functions for full R packages.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "conditions")
+```

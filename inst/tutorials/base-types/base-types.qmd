@@ -1,0 +1,1104 @@
+---
+title: "Base Types"
+subtitle: "Distinguishing base objects from OO objects inside diamonds and fitted linear models, and auditing R's numeric type trap to cut NYC flights memory by a third."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 12
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 12: Base types](https://adv-r.hadley.nz/base-types.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how to distinguish base objects from object-oriented objects with **[sloop](https://sloop.r-lib.org/)**, how R's 25 C-level base types underlie data frames and fitted models, and why R's three meanings of `"numeric"` govern memory use and precision.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `base-types`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Base Types"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named base-types. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Base Types\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+John Chambers famously observed that everything that exists in R is an object, yet while everything is an object, not everything is object-oriented. That distinction arises because R's base objects come from S and were developed before anyone thought that S might need an object-oriented programming system.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[lobstr](https://lobstr.r-lib.org/)**, and **sloop**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, and sloop, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+```
+
+###
+
+Most of the time, the distinction between everyday R objects and object-oriented objects stays out of sight, so *Advanced R* uses the terms *base objects* and *OO objects* to keep them apart. Together, **sloop** and **lobstr** let you inspect both the object system an R value uses and the C-level memory it occupies.
+
+## Base versus OO objects
+
+Every OO object in R carries a `"class"` attribute, while every R object, whether base or OO, rests on one of 25 C-level base types reported by `typeof()`. This topic tests `is.object()`, `otype()`, `s3_class()`, `typeof()`, and `mode()` on `diamonds` from **[ggplot2](https://ggplot2.tidyverse.org/)** and dissects a fitted `lm()` model to see where its 11.2 MB actually live.
+
+### Exercise 1
+
+Start a new chunk that compares four objects, `1:10`, `diamonds$price`, `diamonds$cut`, and `diamonds`, stored in a named list `objs`. Return a tibble with `object = names(objs)`, `is_object = map_lgl(objs, is.object)` from **[purrr](https://purrr.tidyverse.org/)**, `otype = map_chr(objs, otype)`, and `class_attr = map_chr(objs, \(x) paste(attr(x, "class") %||% "NULL", collapse = ", "))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that compares four objects, 1:10, diamonds$price, diamonds$cut, and diamonds, stored in a named list objs. Return a tibble with object = names(objs), is_object = map_lgl(objs, is.object) from purrr, otype = map_chr(objs, otype), and class_attr = map_chr(objs, \\(x) paste(attr(x, \"class\") %||% \"NULL\", collapse = \", \")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-1-answer
+#| echo: true
+objs <- list(
+  int_seq = 1:10,
+  price = diamonds$price,
+  cut = diamonds$cut,
+  diamonds = diamonds
+)
+
+tibble(
+  object = names(objs),
+  is_object = map_lgl(objs, is.object),
+  otype = map_chr(objs, otype),
+  class_attr = map_chr(
+    objs,
+    \(x) paste(attr(x, "class") %||% "NULL", collapse = ", ")
+  )
+)
+```
+
+###
+
+Technically, the difference between base and OO objects is that OO objects have a `"class"` attribute, which `is.object()` and `otype()` detect directly. Both `1:10` and `diamonds$price` have `"NULL"` for `class_attr` and `otype` `"base"`, whereas `diamonds$cut` (`"ordered, factor"`) and `diamonds` (`"tbl_df, tbl, data.frame"`) are `"S3"` OO objects.
+
+### Exercise 2
+
+Replace the code in that chunk to test why `class()` can mislead you on base objects. Create a 3-by-3 matrix `m <- as.matrix(diamonds[1:3, c("carat", "depth", "table")])` and print a named list containing `is_object = is.object(m)`, `otype = otype(m)`, `class_attr = attr(m, "class")`, `base_class = class(m)`, and `s3_class = s3_class(m)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test why class() can mislead you on base objects. Create a 3-by-3 matrix m <- as.matrix(diamonds[1:3, c(\"carat\", \"depth\", \"table\")]) and print a named list containing is_object = is.object(m), otype = otype(m), class_attr = attr(m, \"class\"), base_class = class(m), and s3_class = s3_class(m). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-2-answer
+#| echo: true
+m <- as.matrix(diamonds[1:3, c("carat", "depth", "table")])
+
+list(
+  is_object = is.object(m),
+  otype = otype(m),
+  class_attr = attr(m, "class"),
+  base_class = class(m),
+  s3_class = s3_class(m)
+)
+```
+
+###
+
+The `class()` function is safe to apply to S3 and S4 objects, but it returns misleading results when applied to base objects, so `s3_class()` is safer because it returns the implicit class that S3 and S4 use to pick methods. Even though `m` has `NULL` for `class_attr` and `is_object` is `FALSE`, `class(m)` reports `c("matrix", "array")` while `s3_class(m)` reveals `c("matrix", "double", "numeric")`.
+
+### Exercise 3
+
+Replace the code in that chunk to audit all 10 columns of `diamonds` (`53,940` rows) in a tibble with `column = names(diamonds)`, `typeof = map_chr(diamonds, typeof)`, `mode = map_chr(diamonds, mode)`, `otype = map_chr(diamonds, otype)`, and `s3_class = map_chr(diamonds, \(x) paste(s3_class(x), collapse = ", "))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to audit all 10 columns of diamonds (53,940 rows) in a tibble with column = names(diamonds), typeof = map_chr(diamonds, typeof), mode = map_chr(diamonds, mode), otype = map_chr(diamonds, otype), and s3_class = map_chr(diamonds, \\(x) paste(s3_class(x), collapse = \", \")). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-3-answer
+#| echo: true
+tibble(
+  column = names(diamonds),
+  typeof = map_chr(diamonds, typeof),
+  mode = map_chr(diamonds, mode),
+  otype = map_chr(diamonds, otype),
+  s3_class = map_chr(diamonds, \(x) paste(s3_class(x), collapse = ", "))
+)
+```
+
+###
+
+Do not use `mode()` or `storage.mode()`, because they exist only to provide legacy type names that are compatible with S. On `diamonds`, `mode()` labels all 10 columns `"numeric"`, hiding the difference between six `base` `double` measurements, the `base` `integer` `price`, and three `S3` ordered factors (`cut`, `color`, and `clarity`) stored as `integer` level codes.
+
+### Exercise 4
+
+Replace the code in that chunk to inspect 17 of R's 25 base types across vectors, functions, environments, S4 classes from **[Matrix](https://cran.r-project.org/package=Matrix)**, and language objects. Build a named list `type_tour` containing `NULL`, `TRUE`, `1L`, `1`, `1i`, `"a"`, `list()`, `raw(1)`, `lm`, `` `[` ``, `sum`, `globalenv()`, `Matrix::Matrix(1:4, nrow = 2)`, `quote(price)`, `quote(price ~ carat)`, `formals(lm)`, and `expression(price ~ carat)`, then print a tibble of `example`, `typeof`, `mode`, and `otype` with `print(n = 17)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect 17 of R's 25 base types across vectors, functions, environments, S4 classes from Matrix, and language objects. Build a named list type_tour containing NULL, TRUE, 1L, 1, 1i, \"a\", list(), raw(1), lm, `[`, sum, globalenv(), Matrix::Matrix(1:4, nrow = 2), quote(price), quote(price ~ carat), formals(lm), and expression(price ~ carat), then print a tibble of example, typeof, mode, and otype with print(n = 17). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-4-answer
+#| echo: true
+type_tour <- list(
+  null_val = NULL,
+  lgl_vec = TRUE,
+  int_vec = 1L,
+  dbl_vec = 1,
+  cpl_vec = 1i,
+  chr_vec = "a",
+  lst_vec = list(),
+  raw_vec = raw(1),
+  closure_fn = lm,
+  special_fn = `[`,
+  builtin_fn = sum,
+  env_obj = globalenv(),
+  s4_obj = Matrix::Matrix(1:4, nrow = 2),
+  sym_obj = quote(price),
+  call_obj = quote(price ~ carat),
+  pairlist_obj = formals(lm),
+  expr_obj = expression(price ~ carat)
+)
+
+tibble(
+  example = names(type_tour),
+  typeof = map_chr(type_tour, typeof),
+  mode = map_chr(type_tour, mode),
+  otype = map_chr(type_tour, otype)
+) |>
+  print(n = 17)
+```
+
+###
+
+Base types do not form an OOP system because functions that behave differently for different base types are primarily written in C code using switch statements, so only R-core can add new ones beyond R's 25 base types (the remaining 8 are esoteric C internals such as `promise`, `bytecode`, and `externalptr`). Notice how `mode()` collapses `closure`, `special`, and `builtin` into `"function"` and `integer` and `double` into `"numeric"`, leaving only 14 modes across 17 distinct base types.
+
+### Exercise 5
+
+Replace the code in that chunk to fit `fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)` and return a one-row tibble showing `typeof = typeof(fit)`, `otype = otype(fit)`, `class = attr(fit, "class")`, `components = length(fit)`, `bytes = as.integer(obj_size(fit))`, and `mb = round(as.numeric(obj_size(fit)) / 1e6, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to fit fit <- lm(price ~ carat + cut + color + clarity, data = diamonds) and return a one-row tibble showing typeof = typeof(fit), otype = otype(fit), class = attr(fit, \"class\"), components = length(fit), bytes = as.integer(obj_size(fit)), and mb = round(as.numeric(obj_size(fit)) / 1e6, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-5-answer
+#| echo: true
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+
+tibble(
+  typeof = typeof(fit),
+  otype = otype(fit),
+  class = attr(fit, "class"),
+  components = length(fit),
+  bytes = as.integer(obj_size(fit)),
+  mb = round(as.numeric(obj_size(fit)) / 1e6, 1)
+)
+```
+
+###
+
+While only OO objects have a class attribute, every object has a base type underneath. Stripping away the `"lm"` S3 class shows that `fit` is a 13-element `list` occupying `11,235,480` bytes (`11.2 MB`), more than three times the `3.46 MB` footprint of `diamonds` itself.
+
+### Exercise 6
+
+Replace the code in that chunk to dissect all 13 elements inside `fit`. Compute `comp_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment()))`, build a tibble with `component = names(fit)`, `typeof = map_chr(fit, typeof)`, `otype = map_chr(fit, otype)`, `s3_class = map_chr(fit, \(x) paste(s3_class(x), collapse = ", "))`, `bytes = as.integer(comp_bytes)`, and `pct = round(100 * comp_bytes / sum(comp_bytes), 1)`, sort by `desc(bytes)`, and print all 13 rows with `print(n = 13)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to dissect all 13 elements inside fit. Compute comp_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment())), build a tibble with component = names(fit), typeof = map_chr(fit, typeof), otype = map_chr(fit, otype), s3_class = map_chr(fit, \\(x) paste(s3_class(x), collapse = \", \")), bytes = as.integer(comp_bytes), and pct = round(100 * comp_bytes / sum(comp_bytes), 1), sort by desc(bytes), and print all 13 rows with print(n = 13). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-6-answer
+#| echo: true
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+comp_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment()))
+
+tibble(
+  component = names(fit),
+  typeof = map_chr(fit, typeof),
+  otype = map_chr(fit, otype),
+  s3_class = map_chr(fit, \(x) paste(s3_class(x), collapse = ", ")),
+  bytes = as.integer(comp_bytes),
+  pct = round(100 * comp_bytes / sum(comp_bytes), 1)
+) |>
+  arrange(desc(bytes)) |>
+  print(n = 13)
+```
+
+###
+
+One `lm` list combines four distinct base types (`list`, `double`, `language`, and `integer`) across 10 `base` components and 3 nested `S3` components. The 19 estimated `coefficients` take just `1,640` bytes (`0.0%`), whereas `qr` alone takes `8,204,176` bytes (`72.9%`) and the top five row-length components account for `99.8%` of the sum (`72.9% + 11.6% + 7.7% + 3.8% + 3.8%`).
+
+### Exercise 7
+
+Replace the code in that chunk to look one level deeper inside `fit$qr$qr` and `fit$terms`. First print `dim(fit$qr$qr)`, and then return a 3-row tibble inspecting `fit$qr$qr`, `fit$terms`, and `attr(fit$terms, ".Environment")` with columns `part`, `typeof`, `otype`, `s3_class`, and `bytes = as.integer(map_dbl(parts, obj_size, env = environment()))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to look one level deeper inside fit$qr$qr and fit$terms. First print dim(fit$qr$qr), and then return a 3-row tibble inspecting fit$qr$qr, fit$terms, and attr(fit$terms, \".Environment\") with columns part, typeof, otype, s3_class, and bytes = as.integer(map_dbl(parts, obj_size, env = environment())). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-7-answer
+#| echo: true
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+dim(fit$qr$qr)
+
+parts <- list(
+  qr_matrix = fit$qr$qr,
+  terms_obj = fit$terms,
+  terms_env = attr(fit$terms, ".Environment")
+)
+
+tibble(
+  part = names(parts),
+  typeof = map_chr(parts, typeof),
+  otype = map_chr(parts, otype),
+  s3_class = map_chr(parts, \(x) paste(s3_class(x), collapse = ", ")),
+  bytes = as.integer(map_dbl(parts, obj_size, env = environment()))
+)
+```
+
+###
+
+Inside the S3 `qr` wrapper sits `fit$qr$qr`, a bare `53,940`-by-`19` `double` matrix (`otype` `"base"`, `s3_class` `"matrix, double, numeric"`) storing `1,024,860` eight-byte numbers (`8,202,992` bytes). Meanwhile `fit$terms` is a `language` call object (`4,656` bytes) decorated with S3 class `"terms, formula"` and a `.Environment` attribute pointing to the enclosing `environment` (`0` extra bytes once `env = environment()` stops traversal there).
+
+### Exercise 8
+
+Replace the code in that chunk to summarize `fit`'s 13 components grouped by `kind = if_else(map_chr(fit, otype) == "S3", "S3 object", "Base object")`, using `all_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment()))` and reporting `components = n()`, `mb = round(sum(comp_bytes) / 1e6, 2)`, and `pct = round(100 * sum(comp_bytes) / sum(all_bytes), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize fit's 13 components grouped by kind = if_else(map_chr(fit, otype) == \"S3\", \"S3 object\", \"Base object\"), using all_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment())) and reporting components = n(), mb = round(sum(comp_bytes) / 1e6, 2), and pct = round(100 * sum(comp_bytes) / sum(all_bytes), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-8-answer
+#| echo: true
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+all_bytes <- as.numeric(map_dbl(fit, obj_size, env = environment()))
+
+tibble(
+  kind = if_else(map_chr(fit, otype) == "S3", "S3 object", "Base object"),
+  comp_bytes = all_bytes
+) |>
+  summarize(
+    components = n(),
+    mb = round(sum(comp_bytes) / 1e6, 2),
+    pct = round(100 * sum(comp_bytes) / sum(all_bytes), 1),
+    .by = kind
+  )
+```
+
+###
+
+Although 10 of `fit`'s 13 elements are bare `Base object` entries (`1.74 MB`, or `15.4%`), the 3 nested `S3 object` entries (`qr`, `model`, and `terms`) hold `9.51 MB` (`84.6%`). That happens because `qr` wraps the `53,940`-by-`19` `double` matrix and `model` stores a second `53,940`-row `data.frame` of the regression inputs.
+
+### Exercise 9
+
+Plot all 13 components of `fit` to see their memory hierarchy across base types and object kinds. Build a tibble with `component = names(fit)`, `typeof = str_to_title(map_chr(fit, typeof))`, `kind = if_else(map_chr(fit, otype) == "S3", "S3 object", "Base object")`, and `bytes = as.numeric(map_dbl(fit, obj_size, env = environment()))`, then plot `bytes` on a base-10 logarithmic x-axis (`scale_x_log10()`) against `fct_reorder(component, bytes)` from **[forcats](https://forcats.tidyverse.org/)** using `geom_point()`, colored by `typeof` and shaped by `kind`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: base-versus-oo-objects-9
+#| echo: false
+learnr2::question(
+  "Plot all 13 components of fit to see their memory hierarchy across base types and object kinds. Build a tibble with component = names(fit), typeof = str_to_title(map_chr(fit, typeof)), kind = if_else(map_chr(fit, otype) == \"S3\", \"S3 object\", \"Base object\"), and bytes = as.numeric(map_dbl(fit, obj_size, env = environment())), then plot bytes on a base-10 logarithmic x-axis (scale_x_log10()) against fct_reorder(component, bytes) from forcats using geom_point(), colored by typeof and shaped by kind. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-9-answer
+#| echo: true
+#| fig-alt: "Dot plot on a log-10 byte scale showing the 13 components of a fitted lm model ordered from smallest at the bottom (rank and df.residual at 56 bytes) to largest at the top (qr at 8.2 MB), colored by base type and shaped by Base object versus S3 object."
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+
+tibble(
+  component = names(fit),
+  typeof = str_to_title(map_chr(fit, typeof)),
+  kind = if_else(map_chr(fit, otype) == "S3", "S3 object", "Base object"),
+  bytes = as.numeric(map_dbl(fit, obj_size, env = environment()))
+) |>
+  ggplot(aes(
+    x = bytes,
+    y = fct_reorder(component, bytes),
+    color = typeof,
+    shape = kind
+  )) +
+  geom_point() +
+  scale_x_log10()
+```
+
+###
+
+Putting `bytes` on a logarithmic scale reveals two distinct clusters separated by a two-order-of-magnitude gap: eight compact metadata elements between `56` bytes (`rank` and `df.residual`) and `4,656` bytes (`terms`), versus five observation-scaled objects above `433,000` bytes. Scientific tick labels like `1e+03` and `1e+05` still force the reader to convert powers of ten into kilobytes and megabytes mentally.
+
+### Exercise 10
+
+Improve the plot. Increase the point size to `3`, format the logarithmic x-axis ticks at `10^(2:7)` with `scales::label_bytes()` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a Title Case title, a takeaway subtitle, human-readable axis and legend labels, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: base-versus-oo-objects-10
+#| echo: false
+learnr2::question(
+  "Improve the plot. Increase the point size to 3, format the logarithmic x-axis ticks at 10^(2:7) with scales::label_bytes() from scales, and add theme_minimal(), a Title Case title, a takeaway subtitle, human-readable axis and legend labels, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: base-versus-oo-objects-10-answer
+#| echo: true
+#| fig-alt: "Polished dot plot on a logarithmic scale from 100 B to 10 MB showing the memory footprint of all 13 components in a linear model fitted to ggplot2::diamonds, colored by base type (Double, Integer, Language, List) and shaped by Base object versus S3 object. Five per-row components sit between 433 kB and 8.2 MB while coefficients sits near 1.6 kB."
+fit <- lm(price ~ carat + cut + color + clarity, data = diamonds)
+
+tibble(
+  component = names(fit),
+  typeof = str_to_title(map_chr(fit, typeof)),
+  kind = if_else(map_chr(fit, otype) == "S3", "S3 object", "Base object"),
+  bytes = as.numeric(map_dbl(fit, obj_size, env = environment()))
+) |>
+  ggplot(aes(
+    x = bytes,
+    y = fct_reorder(component, bytes),
+    color = typeof,
+    shape = kind
+  )) +
+  geom_point(size = 3) +
+  scale_x_log10(
+    breaks = 10^(2:7),
+    labels = scales::label_bytes()
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Memory Footprint of Fitted Linear Model Components",
+    subtitle = "Five per-row matrices and vectors hold 99.8% of the 11.2 MB lm object,\nwhile the 19 estimated coefficients use only 1.64 kB",
+    x = "Memory footprint (log scale)",
+    y = NULL,
+    color = "Base type",
+    shape = "Object kind",
+    caption = "Source: ggplot2::diamonds (53,940 diamonds), fitted with stats::lm() and measured with lobstr::obj_size()"
+  )
+```
+
+###
+
+Formatting the log scale with `label_bytes()` makes the five-decade span readable at a glance, from `56 B` scalar `Integer` counts up to `8.2 MB` inside `qr`. Every S3 model object in R is an ordinary `List` assembling `Double`, `Integer`, `Language`, and `Environment` base types underneath its class attribute.
+
+### Exercise 11
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Dissect base and S3 components of a fitted linear model
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: base-versus-oo-objects-11
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Dissect base and S3 components of a fitted linear model In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c2e4a1 (HEAD -> main, origin/main) Dissect base and S3 components of a fitted linear model
+a83d0f7 Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Recording a commit at the end of the first analysis locks in your `diamonds` model plot before you add the second analysis to `analysis.qmd`. Now `git diff` will track only the new chunks you write for `flights`.
+
+## The numeric type and memory
+
+R uses the word `"numeric"` in three incompatible ways across base constructors, S3 method dispatch, and `is.numeric()`, creating subtle traps around factors, dates, and whole-number doubles. This topic audits those three meanings on `flights` from **nycflights13**, tests the overflow and rounding boundaries between 32-bit `integer` and 64-bit `double`, and cuts `flights`'s memory footprint by one-third.
+
+### Exercise 1
+
+Start a new chunk below your first plot in `analysis.qmd` to test R's first meaning of `"numeric"`. Return a one-row tibble with `typeof_1 = typeof(1)`, `typeof_1L = typeof(1L)`, `typeof_na_real = typeof(NA_real_)`, `as_num_is_dbl = identical(as.numeric, as.double)`, and `num_vec_is_dbl = identical(numeric(3), double(3))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk below your first plot in analysis.qmd to test R's first meaning of \"numeric\". Return a one-row tibble with typeof_1 = typeof(1), typeof_1L = typeof(1L), typeof_na_real = typeof(NA_real_), as_num_is_dbl = identical(as.numeric, as.double), and num_vec_is_dbl = identical(numeric(3), double(3)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-1-answer
+#| echo: true
+tibble(
+  typeof_1 = typeof(1),
+  typeof_1L = typeof(1L),
+  typeof_na_real = typeof(NA_real_),
+  as_num_is_dbl = identical(as.numeric, as.double),
+  num_vec_is_dbl = identical(numeric(3), double(3))
+)
+```
+
+###
+
+Be careful when talking about the numeric type, because R uses `"numeric"` to mean three slightly different things, starting as an exact alias for `double` in `as.numeric()` and `numeric()` (while `NA_real_` preserves the older S name `"real"`). Because un-suffixed literals like `1` have `typeof()` `"double"`, R allocates 8 bytes per element unless you write `1L` or convert explicitly to `"integer"`.
+
+### Exercise 2
+
+Replace the code in that chunk to test the second and third meanings of `"numeric"` across five vectors derived from `flights`: `dep_delay = flights$dep_delay`, `flight = flights$flight`, `carrier_fct = factor(flights$carrier)`, `flight_date = as.Date(flights$time_hour)`, and `time_hour = flights$time_hour`. Return a tibble with `vector`, `typeof`, `otype`, `s3_class`, `is_double`, `is_integer`, and `is_numeric`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test the second and third meanings of \"numeric\" across five vectors derived from flights: dep_delay = flights$dep_delay, flight = flights$flight, carrier_fct = factor(flights$carrier), flight_date = as.Date(flights$time_hour), and time_hour = flights$time_hour. Return a tibble with vector, typeof, otype, s3_class, is_double, is_integer, and is_numeric. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-2-answer
+#| echo: true
+flight_vecs <- list(
+  dep_delay = flights$dep_delay,
+  flight = flights$flight,
+  carrier_fct = factor(flights$carrier),
+  flight_date = as.Date(flights$time_hour),
+  time_hour = flights$time_hour
+)
+
+tibble(
+  vector = names(flight_vecs),
+  typeof = map_chr(flight_vecs, typeof),
+  otype = map_chr(flight_vecs, otype),
+  s3_class = map_chr(flight_vecs, \(x) paste(s3_class(x), collapse = ", ")),
+  is_double = map_lgl(flight_vecs, is.double),
+  is_integer = map_lgl(flight_vecs, is.integer),
+  is_numeric = map_lgl(flight_vecs, is.numeric)
+)
+```
+
+###
+
+In S3 and S4 method dispatch, `"numeric"` is shorthand for either `integer` or `double` (`"double, numeric"` and `"integer, numeric"`), whereas `is.numeric()` tests whether an object *behaves* like a number. Factors have `typeof()` `"integer"` and `Date` and `POSIXct` timestamps have `typeof()` `"double"` (`is_double` is `TRUE`!), yet `is_numeric` returns `FALSE` for all three because averaging factor codes or calendar dates as raw numbers makes no sense.
+
+### Exercise 3
+
+Replace the code in that chunk to see the bug that `is.double()` causes in **[dplyr](https://dplyr.tidyverse.org/)** pipelines on `flights`. First print a one-row tibble counting columns in `flights` where `typeof_double = sum(map_chr(flights, typeof) == "double")`, `is_double = sum(map_lgl(flights, is.double))`, `is_numeric = sum(map_lgl(flights, is.numeric))`, and `bare_double = sum(map_lgl(flights, \(x) is.double(x) && is.numeric(x)))`. Then print `flights |> select(dep_delay, distance, time_hour) |> slice(1:3)` transformed first with `mutate(across(where(is.double), as.integer))` and second with `mutate(across(where(\(x) is.double(x) && is.numeric(x)), as.integer))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to see the bug that is.double() causes in dplyr pipelines on flights. First print a one-row tibble counting columns in flights where typeof_double = sum(map_chr(flights, typeof) == \"double\"), is_double = sum(map_lgl(flights, is.double)), is_numeric = sum(map_lgl(flights, is.numeric)), and bare_double = sum(map_lgl(flights, \\(x) is.double(x) && is.numeric(x))). Then print flights |> select(dep_delay, distance, time_hour) |> slice(1:3) transformed first with mutate(across(where(is.double), as.integer)) and second with mutate(across(where(\\(x) is.double(x) && is.numeric(x)), as.integer)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-3-answer
+#| echo: true
+tibble(
+  typeof_double = sum(map_chr(flights, typeof) == "double"),
+  is_double = sum(map_lgl(flights, is.double)),
+  is_numeric = sum(map_lgl(flights, is.numeric)),
+  bare_double = sum(map_lgl(flights, \(x) is.double(x) && is.numeric(x)))
+)
+
+flights |>
+  select(dep_delay, distance, time_hour) |>
+  slice(1:3) |>
+  mutate(across(where(is.double), as.integer))
+
+flights |>
+  select(dep_delay, distance, time_hour) |>
+  slice(1:3) |>
+  mutate(across(where(\(x) is.double(x) && is.numeric(x)), as.integer))
+```
+
+###
+
+Because `is.double()` tests only the C-level base type and ignores the `"class"` attribute, `where(is.double)` matches `7` columns including `time_hour` and destroys its `POSIXct` class, turning `2013-01-01 05:00:00` into `1357034400`. Combining `is.double(x) && is.numeric(x)` selects only the `6` bare `double` columns while keeping `time_hour` intact as `<dttm>`.
+
+### Exercise 4
+
+Replace the code in that chunk to audit those `6` bare `double` columns (`bare_dbl <- flights |> select(where(\(x) is.double(x) && is.numeric(x)))`). Build a tibble with `column = names(bare_dbl)`, `n_na = map_int(bare_dbl, \(x) sum(is.na(x)))`, `min_val = map_dbl(bare_dbl, \(x) min(x, na.rm = TRUE))`, `max_val = map_dbl(bare_dbl, \(x) max(x, na.rm = TRUE))`, `any_fraction = map_lgl(bare_dbl, \(x) any(x != trunc(x), na.rm = TRUE))`, and `double_mb = round(map_dbl(bare_dbl, \(x) as.numeric(obj_size(x)) / 1e6), 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to audit those 6 bare double columns (bare_dbl <- flights |> select(where(\\(x) is.double(x) && is.numeric(x)))). Build a tibble with column = names(bare_dbl), n_na = map_int(bare_dbl, \\(x) sum(is.na(x))), min_val = map_dbl(bare_dbl, \\(x) min(x, na.rm = TRUE)), max_val = map_dbl(bare_dbl, \\(x) max(x, na.rm = TRUE)), any_fraction = map_lgl(bare_dbl, \\(x) any(x != trunc(x), na.rm = TRUE)), and double_mb = round(map_dbl(bare_dbl, \\(x) as.numeric(obj_size(x)) / 1e6), 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-4-answer
+#| echo: true
+bare_dbl <- flights |>
+  select(where(\(x) is.double(x) && is.numeric(x)))
+
+tibble(
+  column = names(bare_dbl),
+  n_na = map_int(bare_dbl, \(x) sum(is.na(x))),
+  min_val = map_dbl(bare_dbl, \(x) min(x, na.rm = TRUE)),
+  max_val = map_dbl(bare_dbl, \(x) max(x, na.rm = TRUE)),
+  any_fraction = map_lgl(bare_dbl, \(x) any(x != trunc(x), na.rm = TRUE)),
+  double_mb = round(map_dbl(bare_dbl, \(x) as.numeric(obj_size(x)) / 1e6), 2)
+)
+```
+
+###
+
+Throughout *Advanced R*, numeric consistently means an object of base type `integer` or `double`, yet picking `double` for whole counts doubles their RAM cost. All `6` bare `double` columns in `flights` have `any_fraction` equal to `FALSE` and values spanning `-86` to `4,983`, so each one spends `2.69 MB` (`8` bytes per row) storing exact whole numbers that fit comfortably in `1.35 MB` (`4` bytes per row).
+
+### Exercise 5
+
+Replace the code in that chunk to test the range and precision trade-off between 32-bit signed `integer` and 64-bit floating-point `double` on `flights`. Compute `tot_miles <- sum(as.integer(flights$distance))`, wrap the integer overflow test inside `suppressWarnings()`, and return a one-row tibble with `int_max = .Machine$integer.max`, `tot_miles`, `feet_int = tot_miles * 5280L`, `feet_dbl = tot_miles * 5280`, and `roundtrip_mismatch = sum((flights$distance / flights$air_time) * flights$air_time != flights$distance, na.rm = TRUE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test the range and precision trade-off between 32-bit signed integer and 64-bit floating-point double on flights. Compute tot_miles <- sum(as.integer(flights$distance)), wrap the integer overflow test inside suppressWarnings(), and return a one-row tibble with int_max = .Machine$integer.max, tot_miles, feet_int = tot_miles * 5280L, feet_dbl = tot_miles * 5280, and roundtrip_mismatch = sum((flights$distance / flights$air_time) * flights$air_time != flights$distance, na.rm = TRUE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-5-answer
+#| echo: true
+tot_miles <- sum(as.integer(flights$distance))
+
+suppressWarnings(
+  tibble(
+    int_max = .Machine$integer.max,
+    tot_miles = tot_miles,
+    feet_int = tot_miles * 5280L,
+    feet_dbl = tot_miles * 5280,
+    roundtrip_mismatch = sum(
+      (flights$distance / flights$air_time) * flights$air_time != flights$distance,
+      na.rm = TRUE
+    )
+  )
+)
+```
+
+###
+
+R's 32-bit signed `integer` caps out at `.Machine$integer.max` (`2,147,483,647`), so multiplying `350,217,607` total flight miles by the integer literal `5280L` overflows `feet_int` to `NA` while multiplying by the `double` `5280` reaches `1.85e+12` feet cleanly. On the other hand, `double` division introduces tiny binary rounding residuals on `14,306` flights where `(distance / air_time) * air_time != distance`, whereas `integer` values stay exact whenever they remain inside $\pm 2.15 \times 10^9$.
+
+### Exercise 6
+
+Replace the code in that chunk to see how factors reuse the `integer` base type on the `4` `character` columns of `flights` (`char_cols <- flights |> select(where(is.character))`). Return a tibble with `column = names(char_cols)`, `n_levels = map_int(char_cols, n_distinct)`, `fct_typeof = map_chr(char_cols, \(x) typeof(as.factor(x)))`, `fct_is_numeric = map_lgl(char_cols, \(x) is.numeric(as.factor(x)))`, `char_kb = as.integer(round(map_dbl(char_cols, \(x) as.numeric(obj_size(x)) / 1e3)))`, and `factor_kb = as.integer(round(map_dbl(char_cols, \(x) as.numeric(obj_size(as.factor(x))) / 1e3)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to see how factors reuse the integer base type on the 4 character columns of flights (char_cols <- flights |> select(where(is.character))). Return a tibble with column = names(char_cols), n_levels = map_int(char_cols, n_distinct), fct_typeof = map_chr(char_cols, \\(x) typeof(as.factor(x))), fct_is_numeric = map_lgl(char_cols, \\(x) is.numeric(as.factor(x))), char_kb = as.integer(round(map_dbl(char_cols, \\(x) as.numeric(obj_size(x)) / 1e3))), and factor_kb = as.integer(round(map_dbl(char_cols, \\(x) as.numeric(obj_size(as.factor(x))) / 1e3))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-6-answer
+#| echo: true
+char_cols <- flights |>
+  select(where(is.character))
+
+tibble(
+  column = names(char_cols),
+  n_levels = map_int(char_cols, n_distinct),
+  fct_typeof = map_chr(char_cols, \(x) typeof(as.factor(x))),
+  fct_is_numeric = map_lgl(char_cols, \(x) is.numeric(as.factor(x))),
+  char_kb = as.integer(round(map_dbl(char_cols, \(x) as.numeric(obj_size(x)) / 1e3))),
+  factor_kb = as.integer(round(map_dbl(char_cols, \(x) as.numeric(obj_size(as.factor(x))) / 1e3)))
+)
+```
+
+###
+
+Converting a repeated `character` column to a factor replaces 8-byte string pointers per row with 4-byte `"integer"` level codes (`fct_typeof` is `"integer"`) while keeping `fct_is_numeric` equal to `FALSE`. That halves `carrier` (`16` airlines), `origin` (`3` airports), and `dest` (`105` airports) from `2,694–2,700` KB to `1,348–1,354` KB, and cuts `tailnum` (`4,044` planes) from `2,921` KB to `1,606` KB.
+
+### Exercise 7
+
+Replace the code in that chunk to build `flights_compact` by converting `where(\(x) is.double(x) && is.numeric(x))` with `as.integer` and `where(is.character)` with `as.factor`. Print a one-row tibble comparing `b0 <- as.numeric(obj_size(flights))` and `b1 <- as.numeric(obj_size(flights_compact))` (`before_bytes`, `after_bytes`, `before_mb = round(b0 / 1e6, 1)`, `after_mb = round(b1 / 1e6, 1)`, `saved_mb = round((b0 - b1) / 1e6, 1)`, `pct_saved = round(100 * (b0 - b1) / b0, 1)`), followed by counting `typeof` and `otype` across `flights_compact`'s 19 columns. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to build flights_compact by converting where(\\(x) is.double(x) && is.numeric(x)) with as.integer and where(is.character) with as.factor. Print a one-row tibble comparing b0 <- as.numeric(obj_size(flights)) and b1 <- as.numeric(obj_size(flights_compact)) (before_bytes, after_bytes, before_mb = round(b0 / 1e6, 1), after_mb = round(b1 / 1e6, 1), saved_mb = round((b0 - b1) / 1e6, 1), pct_saved = round(100 * (b0 - b1) / b0, 1)), followed by counting typeof and otype across flights_compact's 19 columns. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-7-answer
+#| echo: true
+flights_compact <- flights |>
+  mutate(
+    across(where(\(x) is.double(x) && is.numeric(x)), as.integer),
+    across(where(is.character), as.factor)
+  )
+
+b0 <- as.numeric(obj_size(flights))
+b1 <- as.numeric(obj_size(flights_compact))
+
+tibble(
+  before_bytes = as.integer(b0),
+  after_bytes = as.integer(b1),
+  before_mb = round(b0 / 1e6, 1),
+  after_mb = round(b1 / 1e6, 1),
+  saved_mb = round((b0 - b1) / 1e6, 1),
+  pct_saved = round(100 * (b0 - b1) / b0, 1)
+)
+
+tibble(
+  typeof = map_chr(flights_compact, typeof),
+  otype = map_chr(flights_compact, otype)
+) |>
+  count(typeof, otype, sort = TRUE)
+```
+
+###
+
+Matching each column to its appropriate base and S3 type shrinks `flights` from `40,650,048` bytes (`40.7 MB`) to `27,213,272` bytes (`27.2 MB`), saving `13.4 MB` (`33.1%`) with zero information loss. In `flights_compact`, 18 of the 19 columns rest on the 4-byte `integer` base type (`14` `base` integers and `4` `S3` factors), leaving `time_hour` as the single `S3` `double`.
+
+### Exercise 8
+
+Replace the code in that chunk to summarize the memory savings across all 19 columns grouped by four conversion roles: `"POSIXct double (unchanged)"`, `"Bare integer (unchanged)"`, `"Bare double to integer"`, and `"Character to factor"`. Report `columns = n()`, `before_mb = round(sum(before_mb), 1)`, `after_mb = round(sum(after_mb), 1)`, and `saved_mb = round(sum(before_mb - after_mb), 1)` by `role`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: the-numeric-type-and-memory-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize the memory savings across all 19 columns grouped by four conversion roles: \"POSIXct double (unchanged)\", \"Bare integer (unchanged)\", \"Bare double to integer\", and \"Character to factor\". Report columns = n(), before_mb = round(sum(before_mb), 1), after_mb = round(sum(after_mb), 1), and saved_mb = round(sum(before_mb - after_mb), 1) by role. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-8-answer
+#| echo: true
+flights_compact <- flights |>
+  mutate(
+    across(where(\(x) is.double(x) && is.numeric(x)), as.integer),
+    across(where(is.character), as.factor)
+  )
+
+tibble(
+  column = names(flights),
+  role = case_when(
+    map_lgl(flights, is.object) ~ "POSIXct double (unchanged)",
+    map_lgl(flights, is.integer) ~ "Bare integer (unchanged)",
+    map_lgl(flights, is.double) ~ "Bare double to integer",
+    map_lgl(flights, is.character) ~ "Character to factor"
+  ),
+  before_mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6),
+  after_mb = map_dbl(flights_compact, \(x) as.numeric(obj_size(x)) / 1e6)
+) |>
+  summarize(
+    columns = n(),
+    before_mb = round(sum(before_mb), 1),
+    after_mb = round(sum(after_mb), 1),
+    saved_mb = round(sum(before_mb - after_mb), 1),
+    .by = role
+  )
+```
+
+###
+
+Re-typing the `6` whole-number bare doubles cuts them in half from `16.2 MB` to `8.1 MB` (`8.1 MB` saved), while converting the `4` character columns to integer-backed factors trims `11.0 MB` down to `5.7 MB` (`5.3 MB` saved). Meanwhile the `8` original bare integers (`10.8 MB`) and `time_hour` (`2.7 MB`) stay untouched.
+
+### Exercise 9
+
+Plot each column's memory before and after base-type optimization. Build a 19-row tibble of `column`, `before_mb`, and `after_mb`, reorder `column` by `before_mb`, reshape `before_mb` and `after_mb` with `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** (`names_to = "stage"`, `values_to = "mb"`), and plot `mb` against `column` colored by `stage` with `geom_point()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: the-numeric-type-and-memory-9
+#| echo: false
+learnr2::question(
+  "Plot each column's memory before and after base-type optimization. Build a 19-row tibble of column, before_mb, and after_mb, reorder column by before_mb, reshape before_mb and after_mb with pivot_longer() from tidyr (names_to = \"stage\", values_to = \"mb\"), and plot mb against column colored by stage with geom_point(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-9-answer
+#| echo: true
+#| fig-alt: "Paired dot plot of memory in megabytes across all 19 columns of nycflights13::flights comparing before_mb and after_mb. Ten columns jump left from around 2.7 to 2.9 MB down to 1.35 to 1.61 MB, eight integer columns stay at 1.35 MB, and time_hour stays at 2.69 MB."
+flights_compact <- flights |>
+  mutate(
+    across(where(\(x) is.double(x) && is.numeric(x)), as.integer),
+    across(where(is.character), as.factor)
+  )
+
+tibble(
+  column = names(flights),
+  before_mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6),
+  after_mb = map_dbl(flights_compact, \(x) as.numeric(obj_size(x)) / 1e6)
+) |>
+  mutate(column = fct_reorder(column, before_mb)) |>
+  pivot_longer(c(before_mb, after_mb), names_to = "stage", values_to = "mb") |>
+  ggplot(aes(x = mb, y = column, color = stage)) +
+  geom_point()
+```
+
+###
+
+Ten columns shift from the `2.69–2.92 MB` 8-byte band onto the `1.35–1.61 MB` 4-byte integer band, while the eight existing integers overlap in place at `1.35 MB` and `time_hour` stays at `2.69 MB`. Starting the x-axis near `1.35` exaggerates the horizontal jump, and without connecting lines it is harder to separate shifted columns from unchanged ones.
+
+### Exercise 10
+
+Improve the plot into a dumbbell chart. Reorder `column` by `before_mb - after_mb` so the 10 optimized columns appear together at the top, connect each column's pair of dots with `geom_line(aes(group = column), color = "grey65", linewidth = 0.7)`, start the x-axis at `0` (`limits = c(0, 3.1)`) with `scales::label_number(suffix = " MB")`, relabel the legend `"Original"` and `"Re-typed"`, and add `theme_minimal()`, a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: the-numeric-type-and-memory-10
+#| echo: false
+learnr2::question(
+  "Improve the plot into a dumbbell chart. Reorder column by before_mb - after_mb so the 10 optimized columns appear together at the top, connect each column's pair of dots with geom_line(aes(group = column), color = \"grey65\", linewidth = 0.7), start the x-axis at 0 (limits = c(0, 3.1)) with scales::label_number(suffix = \" MB\"), relabel the legend \"Original\" and \"Re-typed\", and add theme_minimal(), a Title Case title, a takeaway subtitle, axis labels, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: the-numeric-type-and-memory-10-answer
+#| echo: true
+#| fig-alt: "Dumbbell chart starting at 0 MB comparing Original and Re-typed column memory across all 19 columns of nycflights13::flights. At the top, 6 whole-number double columns and 4 character columns shrink from 2.69-2.92 MB to 1.35-1.61 MB, while below them time_hour stays at 2.69 MB and 8 integer columns stay at 1.35 MB."
+flights_compact <- flights |>
+  mutate(
+    across(where(\(x) is.double(x) && is.numeric(x)), as.integer),
+    across(where(is.character), as.factor)
+  )
+
+tibble(
+  column = names(flights),
+  before_mb = map_dbl(flights, \(x) as.numeric(obj_size(x)) / 1e6),
+  after_mb = map_dbl(flights_compact, \(x) as.numeric(obj_size(x)) / 1e6)
+) |>
+  mutate(column = fct_reorder(column, before_mb - after_mb)) |>
+  pivot_longer(c(before_mb, after_mb), names_to = "stage", values_to = "mb") |>
+  ggplot(aes(x = mb, y = column)) +
+  geom_line(aes(group = column), color = "grey65", linewidth = 0.7) +
+  geom_point(aes(color = stage), size = 2.5) +
+  scale_x_continuous(
+    limits = c(0, 3.1),
+    labels = scales::label_number(suffix = " MB")
+  ) +
+  scale_color_discrete(
+    breaks = c("before_mb", "after_mb"),
+    labels = c("Original", "Re-typed")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Column Memory Before and After Base-Type Optimization",
+    subtitle = "Converting 6 whole-number doubles to integer and 4 character columns to factor\ncuts nycflights13::flights by 33.1%, from 40.7 MB to 27.2 MB",
+    x = "Memory footprint",
+    y = NULL,
+    color = NULL,
+    caption = "Source: nycflights13 package (336,776 flights, 2013), measured with lobstr::obj_size()"
+  )
+```
+
+###
+
+Anchoring the x-axis at `0 MB` shows the exact 2-to-1 drop from `2.69 MB` (`8` bytes per row) to `1.35 MB` (`4` bytes per row) across all 10 re-typed columns, while `tailnum` stops at `1.61 MB` to hold its `4,044` distinct tail-number strings once in its `levels` attribute. Right below the dumbbells, `time_hour` remains at `2.69 MB` because `is.double(x) && is.numeric(x)` protected its `POSIXct` class from integer coercion.
+
+## Summary
+
+This tutorial covered [Chapter 12: Base types](https://adv-r.hadley.nz/base-types.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how to distinguish base objects from object-oriented objects with **sloop**, how R's 25 C-level base types underlie data frames and fitted models, and why R's three meanings of `"numeric"` govern memory use and precision.
+
+For the C definitions behind all 25 base types, read the [SEXPTYPEs table in *R Internals*](https://cran.r-project.org/doc/manuals/r-release/R-ints.html#SEXPTYPEs). For modern type-stable alternatives to `class()` and `is.numeric()` when building your own vector tools, read the [Type and size stability](https://vctrs.r-lib.org/articles/stability.html) vignette in **[vctrs](https://vctrs.r-lib.org/)**.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/base-types/blob/main/analysis.qmd
+```
+
+###
+
+Whenever you inspect an unfamiliar R object, start with `typeof()`, `sloop::otype()`, and `sloop::s3_class()` together rather than `class()` or `mode()` alone. Those three calls tell you its C storage, its OOP system, and the exact class vector used for method dispatch.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/base-types/
+```
+
+###
+
+Every object-oriented system in the chapters ahead builds directly on the base types you audited here. S3 and R6 attach attributes to base vectors, lists, and environments, while S4 adds its own dedicated `S4` base type.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "base-types")
+```

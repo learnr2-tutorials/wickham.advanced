@@ -1,0 +1,1280 @@
+---
+title: "Control Flow"
+subtitle: "Choices with if, ifelse(), case_when(), and switch() that uncover why summer flights fail more often than winter ones, and loop pitfalls whose quadratic c() copies preallocation eliminates."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 5
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(bench)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 5: Control flow](https://adv-r.hadley.nz/control-flow.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how R evaluates choices with `if`, `ifelse()`, `case_when()` from **[dplyr](https://dplyr.tidyverse.org/)**, and `switch()`, and how to avoid the speed, empty-vector, and S3 attribute pitfalls of `for`, `while`, and `repeat` loops.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `control-flow`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Control Flow"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named control-flow. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Control Flow\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+There are two primary tools of control flow: choices and loops. Choices, like `if` statements and `switch()` calls, allow you to run different code depending on the input, while loops, like `for` and `while`, allow you to repeatedly run code with changing options.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[bench](https://bench.r-lib.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, and bench, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(bench)
+```
+
+###
+
+The condition system of messages, warnings, and errors also provides non-local control flow in R. Here **nycflights13** supplies 336,776 flights to test conditional logic on real missing values and dates, while **bench** measures the time and memory cost of loops.
+
+## Choices
+
+An `if` statement branches on a single logical scalar, whereas `ifelse()` and `case_when()` from **dplyr** branch element by element across vectors, and `switch()` dispatches on a character string. This topic tests where `ifelse()` silently changes vector types and strips `Date` attributes, then pairs `switch()` and `case_when()` on `flights` to discover why summer flights out of New York City fail to arrive on time more often than winter flights.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd`. Show that `if` returns a value by building `list(when_true = if (TRUE) 1 else 2, when_false = if (FALSE) 1)`. Then write `flight_note <- function(carrier_code, delayed = FALSE)` using `paste0("Carrier ", carrier_code, if (delayed) " (arrival > 15 min late)")` and call `c(flight_note("UA", FALSE), flight_note("B6", TRUE))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd. Show that if returns a value by building list(when_true = if (TRUE) 1 else 2, when_false = if (FALSE) 1). Then write flight_note <- function(carrier_code, delayed = FALSE) using paste0(\"Carrier \", carrier_code, if (delayed) \" (arrival > 15 min late)\") and call c(flight_note(\"UA\", FALSE), flight_note(\"B6\", TRUE)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-1-answer
+#| echo: true
+list(
+  when_true = if (TRUE) 1 else 2,
+  when_false = if (FALSE) 1
+)
+
+flight_note <- function(carrier_code, delayed = FALSE) {
+  paste0(
+    "Carrier ", carrier_code,
+    if (delayed) " (arrival > 15 min late)"
+  )
+}
+
+c(flight_note("UA", FALSE), flight_note("B6", TRUE))
+```
+
+###
+
+When you use the single-argument form without an `else` statement, `if` invisibly returns `NULL` if the condition is `FALSE`. Because functions like `c()` and `paste0()` drop `NULL` inputs, `flight_note("UA", FALSE)` returns `"Carrier UA"` with no trailing text, while `flight_note("B6", TRUE)` appends `" (arrival > 15 min late)"`.
+
+### Exercise 2
+
+The `condition` inside `if (condition)` must evaluate to a single `TRUE` or `FALSE`. Replace the code in that chunk to pass `list(str = "x", empty_lgl = logical(), missing = NA, len_two = c(TRUE, FALSE))` to `map_chr()` from **[purrr](https://purrr.tidyverse.org/)** with `\(cond) tryCatch(if (cond) "ok", error = conditionMessage)`. Below that, evaluate `c(non_empty = if (length(1:10)) "not empty" else "empty", empty_vec = if (length(numeric())) "not empty" else "empty")`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-2
+#| echo: false
+learnr2::question(
+  "The condition inside if (condition) must evaluate to a single TRUE or FALSE. Replace the code in that chunk to pass list(str = \"x\", empty_lgl = logical(), missing = NA, len_two = c(TRUE, FALSE)) to map_chr() from purrr with \\(cond) tryCatch(if (cond) \"ok\", error = conditionMessage). Below that, evaluate c(non_empty = if (length(1:10)) \"not empty\" else \"empty\", empty_vec = if (length(numeric())) \"not empty\" else \"empty\"). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-2-answer
+#| echo: true
+bad_inputs <- list(
+  str = "x",
+  empty_lgl = logical(),
+  missing = NA,
+  len_two = c(TRUE, FALSE)
+)
+
+map_chr(bad_inputs, \(cond) tryCatch(if (cond) "ok", error = conditionMessage))
+
+c(
+  non_empty = if (length(1:10)) "not empty" else "empty",
+  empty_vec = if (length(numeric())) "not empty" else "empty"
+)
+```
+
+###
+
+Strings, zero-length logicals, `NA`, and length-2 logical vectors all throw errors inside `if ()`. By contrast, `length(1:10)` (`10L`) and `length(numeric())` (`0L`) succeed because `if ()` coerces a length-1 numeric scalar with `as.logical()`, turning `0` into `FALSE` and any non-zero number into `TRUE`.
+
+### Exercise 3
+
+Handling vectors of logical values is the job of `ifelse(test, yes, no)`, yet mixing types in `yes` and `no` makes the output type depend on `test` itself. Replace the code in that chunk to store `res <- list(when_true = ifelse(TRUE, 1, "no"), when_false = ifelse(FALSE, 1, "no"), when_na = ifelse(NA, 1, "no"))`, return a tibble with `case = names(res)`, `value = map_chr(res, format)`, and `type = map_chr(res, typeof)`, and print `ifelse` without parentheses to read its source code. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-3
+#| echo: false
+learnr2::question(
+  "Handling vectors of logical values is the job of ifelse(test, yes, no), yet mixing types in yes and no makes the output type depend on test itself. Replace the code in that chunk to store res <- list(when_true = ifelse(TRUE, 1, \"no\"), when_false = ifelse(FALSE, 1, \"no\"), when_na = ifelse(NA, 1, \"no\")), return a tibble with case = names(res), value = map_chr(res, format), and type = map_chr(res, typeof), and print ifelse without parentheses to read its source code. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-3-answer
+#| echo: true
+res <- list(
+  when_true = ifelse(TRUE, 1, "no"),
+  when_false = ifelse(FALSE, 1, "no"),
+  when_na = ifelse(NA, 1, "no")
+)
+
+tibble(
+  case = names(res),
+  value = map_chr(res, format),
+  type = map_chr(res, typeof)
+)
+
+ifelse
+```
+
+###
+
+Use `ifelse()` only when the `yes` and `no` vectors have the same plain atomic type because it is otherwise hard to predict the output type. Its source code initializes `ans <- test` (a `logical` vector) and assigns `ans[ypos]` and `ans[npos]` only where `test` is `TRUE` or `FALSE`, producing `"double"` (`1`), `"character"` (`"no"`), and `"logical"` (`NA`) from the exact same `yes` and `no` arguments.
+
+### Exercise 4
+
+Even when `yes` and `no` share the exact same S3 class, `ifelse()` strips attributes. Test this on overnight flights in `flights` where `arr_time < dep_time` means the plane landed the next day. Replace the code in that chunk to filter `flights` to `!is.na(dep_time)` and `!is.na(arr_time)`, compute `dep_date = make_date(year, month, day)` and `days(1)` from **[lubridate](https://lubridate.tidyverse.org/)** alongside `overnight = arr_time < dep_time`, compare `arr_ifelse = ifelse(overnight, dep_date + days(1), dep_date)` against `arr_if_else = if_else(overnight, dep_date + days(1), dep_date)` from **dplyr**, and summarize `n_flights = n()`, `n_overnight = sum(overnight)`, `ifelse_class = class(arr_ifelse)[1]`, `ifelse_first = as.character(arr_ifelse[1])`, `if_else_class = class(arr_if_else)[1]`, and `if_else_first = as.character(arr_if_else[1])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-4
+#| echo: false
+learnr2::question(
+  "Even when yes and no share the exact same S3 class, ifelse() strips attributes. Test this on overnight flights in flights where arr_time < dep_time means the plane landed the next day. Replace the code in that chunk to filter flights to !is.na(dep_time) and !is.na(arr_time), compute dep_date = make_date(year, month, day) and days(1) from lubridate alongside overnight = arr_time < dep_time, compare arr_ifelse = ifelse(overnight, dep_date + days(1), dep_date) against arr_if_else = if_else(overnight, dep_date + days(1), dep_date) from dplyr, and summarize n_flights = n(), n_overnight = sum(overnight), ifelse_class = class(arr_ifelse)[1], ifelse_first = as.character(arr_ifelse[1]), if_else_class = class(arr_if_else)[1], and if_else_first = as.character(arr_if_else[1]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-4-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time), !is.na(arr_time)) |>
+  mutate(
+    dep_date = make_date(year, month, day),
+    overnight = arr_time < dep_time,
+    arr_ifelse = ifelse(overnight, dep_date + days(1), dep_date),
+    arr_if_else = if_else(overnight, dep_date + days(1), dep_date)
+  ) |>
+  summarize(
+    n_flights = n(),
+    n_overnight = sum(overnight),
+    ifelse_class = class(arr_ifelse)[1],
+    ifelse_first = as.character(arr_ifelse[1]),
+    if_else_class = class(arr_if_else)[1],
+    if_else_first = as.character(arr_if_else[1])
+  )
+```
+
+###
+
+Across the 328,063 flights with departure and arrival times, 10,633 landed after midnight on the following date. Because `ifelse()` starts from a plain `logical` vector `ans <- test`, it strips the `"Date"` class attribute and turns `2013-01-01` into the raw `numeric` day count `15706` (days since `1970-01-01`), whereas `if_else()` preserves `"Date"`.
+
+### Exercise 5
+
+Missing values in `test` propagate into the output of `ifelse()`, whereas `case_when()` from **dplyr** lets any number of condition-vector pairs handle missing values explicitly. Replace the code in that chunk to store `naive <- ifelse(flights$arr_delay > 15, "Late", "On time")` and print a one-row tibble with `late = sum(naive == "Late", na.rm = TRUE)`, `on_time = sum(naive == "On time", na.rm = TRUE)`, and `missing_na = sum(is.na(naive))`. Below that, classify all 336,776 rows of `flights` with `case_when()`: `is.na(dep_time) ~ "Cancelled"`, `is.na(arr_delay) ~ "Diverted"`, `arr_delay > 60 ~ "Severely late (> 60 min)"`, `arr_delay > 15 ~ "Moderately late (16-60 min)"`, and `.default = "On time (<= 15 min)"`, counting `status` with `sort = TRUE` and `pct = round(100 * n / sum(n), 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-5
+#| echo: false
+learnr2::question(
+  "Missing values in test propagate into the output of ifelse(), whereas case_when() from dplyr lets any number of condition-vector pairs handle missing values explicitly. Replace the code in that chunk to store naive <- ifelse(flights$arr_delay > 15, \"Late\", \"On time\") and print a one-row tibble with late = sum(naive == \"Late\", na.rm = TRUE), on_time = sum(naive == \"On time\", na.rm = TRUE), and missing_na = sum(is.na(naive)). Below that, classify all 336,776 rows of flights with case_when(): is.na(dep_time) ~ \"Cancelled\", is.na(arr_delay) ~ \"Diverted\", arr_delay > 60 ~ \"Severely late (> 60 min)\", arr_delay > 15 ~ \"Moderately late (16-60 min)\", and .default = \"On time (<= 15 min)\", counting status with sort = TRUE and pct = round(100 * n / sum(n), 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-5-answer
+#| echo: true
+naive <- ifelse(flights$arr_delay > 15, "Late", "On time")
+
+tibble(
+  late = sum(naive == "Late", na.rm = TRUE),
+  on_time = sum(naive == "On time", na.rm = TRUE),
+  missing_na = sum(is.na(naive))
+)
+
+flights |>
+  mutate(
+    status = case_when(
+      is.na(dep_time) ~ "Cancelled",
+      is.na(arr_delay) ~ "Diverted",
+      arr_delay > 60 ~ "Severely late (> 60 min)",
+      arr_delay > 15 ~ "Moderately late (16-60 min)",
+      .default = "On time (<= 15 min)"
+    )
+  ) |>
+  count(status, sort = TRUE) |>
+  mutate(pct = round(100 * n / sum(n), 1))
+```
+
+###
+
+In `ifelse()`, all 9,430 flights without an arrival delay propagate to `NA`, hiding the worst disruptions in the dataset. Evaluating `case_when()` top to bottom separates those 9,430 rows into 8,255 `"Cancelled"` flights (`2.5%`) and 1,175 `"Diverted"` flights (`0.3%`), alongside 49,841 `"Moderately late (16-60 min)"` (`14.8%`), 27,789 `"Severely late (> 60 min)"` (`8.3%`), and 249,716 `"On time (<= 15 min)"` (`74.1%`).
+
+### Exercise 6
+
+Closely related to `if` is `switch()`, a compact equivalent for character inputs where empty right-hand sides of `=` fall through to the next value. Replace the code in that chunk to define `season_of <- function(m)` calling `switch(m, Dec = , Jan = , Feb = "Winter", Mar = , Apr = , May = "Spring", Jun = , Jul = , Aug = "Summer", Sep = , Oct = , Nov = "Fall", stop("Unknown month"))`. Return a list with `unmatched_is_null = is.null(switch("c", a = 1, b = 2))`, `seasons = map_chr(c("Jan", "Apr", "Jul", "Oct"), season_of)`, and `bad_month = tryCatch(season_of("Foo"), error = conditionMessage)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-6
+#| echo: false
+learnr2::question(
+  "Closely related to if is switch(), a compact equivalent for character inputs where empty right-hand sides of = fall through to the next value. Replace the code in that chunk to define season_of <- function(m) calling switch(m, Dec = , Jan = , Feb = \"Winter\", Mar = , Apr = , May = \"Spring\", Jun = , Jul = , Aug = \"Summer\", Sep = , Oct = , Nov = \"Fall\", stop(\"Unknown month\")). Return a list with unmatched_is_null = is.null(switch(\"c\", a = 1, b = 2)), seasons = map_chr(c(\"Jan\", \"Apr\", \"Jul\", \"Oct\"), season_of), and bad_month = tryCatch(season_of(\"Foo\"), error = conditionMessage). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-6-answer
+#| echo: true
+season_of <- function(m) {
+  switch(m,
+    Dec = , Jan = , Feb = "Winter",
+    Mar = , Apr = , May = "Spring",
+    Jun = , Jul = , Aug = "Summer",
+    Sep = , Oct = , Nov = "Fall",
+    stop("Unknown month")
+  )
+}
+
+list(
+  unmatched_is_null = is.null(switch("c", a = 1, b = 2)),
+  seasons = map_chr(c("Jan", "Apr", "Jul", "Oct"), season_of),
+  bad_month = tryCatch(season_of("Foo"), error = conditionMessage)
+)
+```
+
+###
+
+The last component of a `switch()` should always throw an error because unmatched character inputs otherwise invisibly return `NULL` (`unmatched_is_null` is `TRUE`). Leaving `Dec = ,` and `Jan = ,` empty mimics C's fall-through so three months map cleanly to `"Winter"` while `"Foo"` triggers `"Unknown month"`.
+
+### Exercise 7
+
+Combine `season_of()` and `case_when()` across all 336,776 flights to test which season has the worst arrival performance. Keep `season_of()` at the top of the chunk, mutate `season = map_chr(month.abb[month], season_of)` and `status = case_when(is.na(dep_time) | is.na(arr_delay) ~ "Cancelled or diverted", arr_delay > 60 ~ "Severely late", arr_delay > 15 ~ "Moderately late", .default = "On time")`, and summarize `flights = n()`, `pct_on_time`, `pct_mod_late`, `pct_sev_late`, and `pct_canc_div` (each rounded to 1 decimal place) with `.by = season`, sorted from lowest `pct_on_time` to highest. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-7
+#| echo: false
+learnr2::question(
+  "Combine season_of() and case_when() across all 336,776 flights to test which season has the worst arrival performance. Keep season_of() at the top of the chunk, mutate season = map_chr(month.abb[month], season_of) and status = case_when(is.na(dep_time) | is.na(arr_delay) ~ \"Cancelled or diverted\", arr_delay > 60 ~ \"Severely late\", arr_delay > 15 ~ \"Moderately late\", .default = \"On time\"), and summarize flights = n(), pct_on_time, pct_mod_late, pct_sev_late, and pct_canc_div (each rounded to 1 decimal place) with .by = season, sorted from lowest pct_on_time to highest. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-7-answer
+#| echo: true
+season_of <- function(m) {
+  switch(m,
+    Dec = , Jan = , Feb = "Winter",
+    Mar = , Apr = , May = "Spring",
+    Jun = , Jul = , Aug = "Summer",
+    Sep = , Oct = , Nov = "Fall",
+    stop("Unknown month")
+  )
+}
+
+flights |>
+  mutate(
+    season = map_chr(month.abb[month], season_of),
+    status = case_when(
+      is.na(dep_time) | is.na(arr_delay) ~ "Cancelled or diverted",
+      arr_delay > 60 ~ "Severely late",
+      arr_delay > 15 ~ "Moderately late",
+      .default = "On time"
+    )
+  ) |>
+  summarize(
+    flights = n(),
+    pct_on_time = round(100 * mean(status == "On time"), 1),
+    pct_mod_late = round(100 * mean(status == "Moderately late"), 1),
+    pct_sev_late = round(100 * mean(status == "Severely late"), 1),
+    pct_canc_div = round(100 * mean(status == "Cancelled or diverted"), 1),
+    .by = season
+  ) |>
+  arrange(pct_on_time)
+```
+
+###
+
+Despite New York City's winter snowstorms, `Summer` has the lowest on-time share of the year at `69.0%` (versus `70.9%` in `Winter`, `73.7%` in `Spring`, and `83.1%` in `Fall`). `Summer` also leads every season in severe delays over an hour at `11.9%`, half again as high as `Winter`'s `8.0%`.
+
+### Exercise 8
+
+Why does `Summer` fall behind `Winter`? Check how disrupted flights (`status != "On time"`, meaning cancelled, diverted, or over 15 minutes late) build across scheduled departure hours (`hour >= 5`, which excludes a single cancelled `hour == 1` placeholder). Keep `season_of()`, filter `flights` to `hour >= 5`, compute `season` and `disrupted = case_when(is.na(dep_time) | is.na(arr_delay) ~ TRUE, arr_delay > 15 ~ TRUE, .default = FALSE)`, summarize `prop_disrupted = round(mean(disrupted), 3)` by `season` and `hour`, filter to `hour %in% c(6, 12, 18, 21)`, and reshape with `pivot_wider(id_cols = hour, names_from = season, values_from = prop_disrupted)` sorted by `hour`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: choices-8
+#| echo: false
+learnr2::question(
+  "Why does Summer fall behind Winter? Check how disrupted flights (status != \"On time\", meaning cancelled, diverted, or over 15 minutes late) build across scheduled departure hours (hour >= 5, which excludes a single cancelled hour == 1 placeholder). Keep season_of(), filter flights to hour >= 5, compute season and disrupted = case_when(is.na(dep_time) | is.na(arr_delay) ~ TRUE, arr_delay > 15 ~ TRUE, .default = FALSE), summarize prop_disrupted = round(mean(disrupted), 3) by season and hour, filter to hour %in% c(6, 12, 18, 21), and reshape with pivot_wider(id_cols = hour, names_from = season, values_from = prop_disrupted) sorted by hour. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-8-answer
+#| echo: true
+season_of <- function(m) {
+  switch(m,
+    Dec = , Jan = , Feb = "Winter",
+    Mar = , Apr = , May = "Spring",
+    Jun = , Jul = , Aug = "Summer",
+    Sep = , Oct = , Nov = "Fall",
+    stop("Unknown month")
+  )
+}
+
+flights |>
+  filter(hour >= 5) |>
+  mutate(
+    season = map_chr(month.abb[month], season_of),
+    disrupted = case_when(
+      is.na(dep_time) | is.na(arr_delay) ~ TRUE,
+      arr_delay > 15 ~ TRUE,
+      .default = FALSE
+    )
+  ) |>
+  summarize(
+    prop_disrupted = round(mean(disrupted), 3),
+    .by = c(season, hour)
+  ) |>
+  filter(hour %in% c(6, 12, 18, 21)) |>
+  pivot_wider(id_cols = hour, names_from = season, values_from = prop_disrupted) |>
+  arrange(hour)
+```
+
+###
+
+At 6 a.m. (`hour == 6`), `Winter` really is the worst season (`0.198` disrupted versus `0.127` in `Summer` and `0.084` in `Fall`), reflecting morning de-icing and overnight snowstorms. Afternoon convective thunderstorms reverse the ranking after noon, driving `Summer` disruptions to `0.462` at 6 p.m. and `0.483` at 9 p.m. while `Winter` reaches `0.349` and `0.387`.
+
+### Exercise 9
+
+Pipe that unrounded hourly summary (`prop_disrupted = mean(disrupted)` across all hours `hour >= 5` by `season` and `hour`) into **[ggplot2](https://ggplot2.tidyverse.org/)** to plot `prop_disrupted` on the y-axis against `hour` on the x-axis colored by `season` using `geom_line()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: choices-9
+#| echo: false
+learnr2::question(
+  "Pipe that unrounded hourly summary (prop_disrupted = mean(disrupted) across all hours hour >= 5 by season and hour) into ggplot2 to plot prop_disrupted on the y-axis against hour on the x-axis colored by season using geom_line(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-9-answer
+#| echo: true
+#| fig-alt: "Line chart of disrupted flight proportions from hour 5 to hour 23 across four seasons. Winter starts highest in the morning near 0.20, Summer crosses above Winter around hour 14 and climbs near 0.49 in the evening, Spring rises to 0.41, and Fall stays lowest throughout the day."
+season_of <- function(m) {
+  switch(m,
+    Dec = , Jan = , Feb = "Winter",
+    Mar = , Apr = , May = "Spring",
+    Jun = , Jul = , Aug = "Summer",
+    Sep = , Oct = , Nov = "Fall",
+    stop("Unknown month")
+  )
+}
+
+flights |>
+  filter(hour >= 5) |>
+  mutate(
+    season = map_chr(month.abb[month], season_of),
+    disrupted = case_when(
+      is.na(dep_time) | is.na(arr_delay) ~ TRUE,
+      arr_delay > 15 ~ TRUE,
+      .default = FALSE
+    )
+  ) |>
+  summarize(prop_disrupted = mean(disrupted), .by = c(season, hour)) |>
+  ggplot(aes(x = hour, y = prop_disrupted, color = season)) +
+  geom_line()
+```
+
+###
+
+The crossover right after midday stands out immediately: `Summer` climbs twice as steeply as `Winter` through the afternoon and stays above `0.45` from 6 p.m. onward, while `Fall` remains the calmest season at every single hour. Ordering `season` chronologically rather than alphabetically (`Fall`, `Spring`, `Summer`, `Winter`) and showing percentages will make the plot much easier to read.
+
+### Exercise 10
+
+Improve the plot. Convert `season` to a `factor()` with levels `c("Winter", "Spring", "Summer", "Fall")`, add `geom_point()`, label the x-axis at `c(6, 10, 14, 18, 22)` as `c("6 a.m.", "10 a.m.", "2 p.m.", "6 p.m.", "10 p.m.")`, format the y-axis as percentages with `scales::label_percent()` from **[scales](https://scales.r-lib.org/)**, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: choices-10
+#| echo: false
+learnr2::question(
+  "Improve the plot. Convert season to a factor() with levels c(\"Winter\", \"Spring\", \"Summer\", \"Fall\"), add geom_point(), label the x-axis at c(6, 10, 14, 18, 22) as c(\"6 a.m.\", \"10 a.m.\", \"2 p.m.\", \"6 p.m.\", \"10 p.m.\"), format the y-axis as percentages with scales::label_percent() from scales, and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: choices-10-answer
+#| echo: true
+#| fig-alt: "Line and point chart of the percentage of disrupted NYC flights (more than 15 minutes late, cancelled, or diverted) by scheduled departure hour from 5 a.m. to 11 p.m. across Winter, Spring, Summer, and Fall. Winter starts highest at 20% at 6 a.m., Summer overtakes Winter at 2 p.m. and exceeds 46% from 6 p.m. through 11 p.m., and Fall stays lowest at 7% to 26%."
+season_of <- function(m) {
+  switch(m,
+    Dec = , Jan = , Feb = "Winter",
+    Mar = , Apr = , May = "Spring",
+    Jun = , Jul = , Aug = "Summer",
+    Sep = , Oct = , Nov = "Fall",
+    stop("Unknown month")
+  )
+}
+
+flights |>
+  filter(hour >= 5) |>
+  mutate(
+    season = factor(
+      map_chr(month.abb[month], season_of),
+      levels = c("Winter", "Spring", "Summer", "Fall")
+    ),
+    disrupted = case_when(
+      is.na(dep_time) | is.na(arr_delay) ~ TRUE,
+      arr_delay > 15 ~ TRUE,
+      .default = FALSE
+    )
+  ) |>
+  summarize(prop_disrupted = mean(disrupted), .by = c(season, hour)) |>
+  ggplot(aes(x = hour, y = prop_disrupted, color = season)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(6, 10, 14, 18, 22),
+    labels = c("6 a.m.", "10 a.m.", "2 p.m.", "6 p.m.", "10 p.m.")
+  ) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  theme_minimal() +
+  labs(
+    title = "Disrupted NYC Flights by Departure Hour and Season",
+    subtitle = "Winter starts worst at 6 a.m. (20%), but afternoon storms push Summer past\n46% disrupted from 6 p.m. onward",
+    x = "Scheduled departure hour",
+    y = "Flights > 15 min late, cancelled, or diverted",
+    color = "Season",
+    caption = "Source: nycflights13 package (336,775 flights scheduled 5 a.m.–11 p.m., 2013)"
+  )
+```
+
+###
+
+Counting cancelled and diverted flights explicitly with `case_when()` rather than letting `ifelse()` drop them as `NA` keeps all 9,429 disrupted flights in these 19 departure hours visible. Flying before 9 a.m. keeps disruption risk below `20%` in every season, whereas evening summer departures face nearly a coin flip of arriving late or not at all.
+
+### Exercise 11
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Compare seasonal flight disruptions by hour
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: choices-11
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Compare seasonal flight disruptions by hour In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+9c41e8a (HEAD -> main, origin/main) Compare seasonal flight disruptions by hour
+b72f03d Create analysis.qmd
+4e18a91 Initial commit
+```
+
+###
+
+Committing after your first finished chart records a clean checkpoint in Git history before starting the second investigation.
+
+## Loops
+
+A `for` loop iterates over items in a known vector, while `while` and `repeat` iterate until a runtime condition stops them. This topic tests how `for` manages its index environment, `next` and `break`, empty vectors (`1:length(x)` versus `seq_along(x)`), and S3 `Date` attributes, then benchmarks with **bench** why growing an output vector with `c()` scales quadratically in $O(n^2)$ time and memory while preallocating with `vector()` scales linearly.
+
+### Exercise 1
+
+Start a new chunk in `analysis.qmd` to test three rules of `for` loop evaluation: set `i <- 100` and run `for (i in 1:3) {}`, set `xs <- c(1, 2, 3)` and run `for (x in xs) { xs <- c(xs, x * 2) }`, and set `doubled <- integer()` and run `for (j in 1:3) { j <- j * 2; doubled <- c(doubled, j) }`. Return `list(i_after = i, xs_after = xs, doubled_in_loop = doubled)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk in analysis.qmd to test three rules of for loop evaluation: set i <- 100 and run for (i in 1:3) {}, set xs <- c(1, 2, 3) and run for (x in xs) { xs <- c(xs, x * 2) }, and set doubled <- integer() and run for (j in 1:3) { j <- j * 2; doubled <- c(doubled, j) }. Return list(i_after = i, xs_after = xs, doubled_in_loop = doubled). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-1-answer
+#| echo: true
+i <- 100
+for (i in 1:3) {}
+
+xs <- c(1, 2, 3)
+for (x in xs) {
+  xs <- c(xs, x * 2)
+}
+
+doubled <- integer()
+for (j in 1:3) {
+  j <- j * 2
+  doubled <- c(doubled, j)
+}
+
+list(
+  i_after = i,
+  xs_after = xs,
+  doubled_in_loop = doubled
+)
+```
+
+###
+
+A `for` loop assigns its loop variable in the current environment, overwriting `i <- 100` so `i_after` equals `3`. R evaluates the sequence expression once when the loop starts and resets the index variable at the top of each iteration, so appending to `xs` runs only three times (`c(1, 2, 3, 2, 4, 6)`) and doubling `j` inside the body still visits all three iterations (`c(2, 4, 6)`).
+
+### Exercise 2
+
+There are two ways to terminate a `for` loop early: `next` exits the current iteration, and `break` exits the entire `for` loop. Replace the code in that chunk to summarize daily cancellation rates across all 365 days of `flights` (`date = make_date(year[1], month[1], day[1])` and `canc_rate = mean(is.na(dep_time))` by `year`, `month`, `day`, sorted by `date`). Then loop `k` over `seq_len(nrow(daily_canc))`: skip calm days with `if (rate < 0.10) next`, stop at the first major blizzard (`if (rate >= 0.50) { first_blizzard <- daily_canc$date[[k]]; break }`), and otherwise increment `minor_storm_days <- minor_storm_days + 1L`. Return a tibble with `minor_storm_days`, `first_blizzard`, and `blizzard_rate = round(daily_canc$canc_rate[daily_canc$date == first_blizzard], 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-2
+#| echo: false
+learnr2::question(
+  "There are two ways to terminate a for loop early: next exits the current iteration, and break exits the entire for loop. Replace the code in that chunk to summarize daily cancellation rates across all 365 days of flights (date = make_date(year[1], month[1], day[1]) and canc_rate = mean(is.na(dep_time)) by year, month, day, sorted by date). Then loop k over seq_len(nrow(daily_canc)): skip calm days with if (rate < 0.10) next, stop at the first major blizzard (if (rate >= 0.50) { first_blizzard <- daily_canc$date[[k]]; break }), and otherwise increment minor_storm_days <- minor_storm_days + 1L. Return a tibble with minor_storm_days, first_blizzard, and blizzard_rate = round(daily_canc$canc_rate[daily_canc$date == first_blizzard], 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-2-answer
+#| echo: true
+daily_canc <- flights |>
+  summarize(
+    date = make_date(year[1], month[1], day[1]),
+    canc_rate = mean(is.na(dep_time)),
+    .by = c(year, month, day)
+  ) |>
+  arrange(date)
+
+minor_storm_days <- 0L
+first_blizzard <- as.Date(NA)
+
+for (k in seq_len(nrow(daily_canc))) {
+  rate <- daily_canc$canc_rate[k]
+  if (rate < 0.10) next
+  if (rate >= 0.50) {
+    first_blizzard <- daily_canc$date[[k]]
+    break
+  }
+  minor_storm_days <- minor_storm_days + 1L
+}
+
+tibble(
+  minor_storm_days = minor_storm_days,
+  first_blizzard = first_blizzard,
+  blizzard_rate = round(daily_canc$canc_rate[daily_canc$date == first_blizzard], 3)
+)
+```
+
+###
+
+Across the first five weeks of 2013, `next` skips 37 calm days and counts just `1` minor storm day (`10%` to `50%` cancelled) before `break` halts the loop on `2013-02-08`. That Friday marked the February 2013 Northeast blizzard, which cancelled `50.8%` (`0.508`) of scheduled departures.
+
+### Exercise 3
+
+Beware of iterating over `1:length(x)`, which fails in unhelpful ways when `x` has length `0`. Replace the code in that chunk to set `means <- c()` and return a list comparing `seq_colon = 1:length(means)`, `seq_safe = seq_along(means)`, `colon_error = tryCatch({ out <- vector("list", length(means)); for (i in 1:length(means)) out[[i]] <- rnorm(10, means[[i]]) }, error = conditionMessage)`, and `safe_len = { out <- vector("list", length(means)); for (i in seq_along(means)) out[[i]] <- rnorm(10, means[[i]]); length(out) }`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-3
+#| echo: false
+learnr2::question(
+  "Beware of iterating over 1:length(x), which fails in unhelpful ways when x has length 0. Replace the code in that chunk to set means <- c() and return a list comparing seq_colon = 1:length(means), seq_safe = seq_along(means), colon_error = tryCatch({ out <- vector(\"list\", length(means)); for (i in 1:length(means)) out[[i]] <- rnorm(10, means[[i]]) }, error = conditionMessage), and safe_len = { out <- vector(\"list\", length(means)); for (i in seq_along(means)) out[[i]] <- rnorm(10, means[[i]]); length(out) }. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-3-answer
+#| echo: true
+#| eval: true
+set.seed(1)
+means <- c()
+
+list(
+  seq_colon = 1:length(means),
+  seq_safe = seq_along(means),
+  colon_error = tryCatch(
+    {
+      out <- vector("list", length(means))
+      for (i in 1:length(means)) {
+        out[[i]] <- rnorm(10, means[[i]])
+      }
+    },
+    error = conditionMessage
+  ),
+  safe_len = {
+    out <- vector("list", length(means))
+    for (i in seq_along(means)) {
+      out[[i]] <- rnorm(10, means[[i]])
+    }
+    length(out)
+  }
+)
+```
+
+###
+
+Because `:` generates decreasing sequences as well as increasing ones, `1:length(means)` produces `c(1, 0)`, passing `NULL[[1]]` (`NULL`) to `rnorm()` and raising the cryptic error `"invalid arguments"`. Using `seq_along(means)` always returns an integer sequence the same length as its input (`integer(0)`), so the loop executes zero iterations and returns `safe_len` equal to `0`.
+
+### Exercise 4
+
+Even worse, `1:length(x)` with single-bracket `[` subsetting can corrupt an empty output without throwing any error or warning at all. Replace the code in that chunk to set `x <- numeric()`, run `out_bad <- vector("list", length(x))` followed by `for (i in 1:length(x)) { out_bad[i] <- x[i]^2 }`, run `out_good <- vector("list", length(x))` followed by `for (i in seq_along(x)) { out_good[[i]] <- x[[i]]^2 }`, and return `tibble(bad_len = length(out_bad), bad_first = out_bad[[1]], good_len = length(out_good))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-4
+#| echo: false
+learnr2::question(
+  "Even worse, 1:length(x) with single-bracket [ subsetting can corrupt an empty output without throwing any error or warning at all. Replace the code in that chunk to set x <- numeric(), run out_bad <- vector(\"list\", length(x)) followed by for (i in 1:length(x)) { out_bad[i] <- x[i]^2 }, run out_good <- vector(\"list\", length(x)) followed by for (i in seq_along(x)) { out_good[[i]] <- x[[i]]^2 }, and return tibble(bad_len = length(out_bad), bad_first = out_bad[[1]], good_len = length(out_good)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-4-answer
+#| echo: true
+x <- numeric()
+
+out_bad <- vector("list", length(x))
+for (i in 1:length(x)) {
+  out_bad[i] <- x[i]^2
+}
+
+out_good <- vector("list", length(x))
+for (i in seq_along(x)) {
+  out_good[[i]] <- x[[i]]^2
+}
+
+tibble(
+  bad_len = length(out_bad),
+  bad_first = out_bad[[1]],
+  good_len = length(out_good)
+)
+```
+
+###
+
+On `i = 1`, out-of-bounds `[` indexing returns `x[1]` as `NA_real_`, extending `out_bad` from length `0` to length `1` (`list(NA)`), and on `i = 0`, `out_bad[0] <- numeric(0)` does nothing. Pairing `seq_along()` with `[[` prevents silent length-1 `NA` ghosts and keeps `good_len` at `0`.
+
+### Exercise 5
+
+Iterating directly over an S3 vector (`for (d in xs)`) also strips attributes, just like `ifelse()`. Replace the code in that chunk to pull the 3 highest-cancellation `Date` values of 2013 from `flights` into `top_storms`, record `class(d)` and `d` when iterating `for (d in top_storms)`, record `class(top_storms[[i]])` and `as.character(top_storms[[i]])` when iterating `for (i in seq_along(top_storms))`, and return both side by side in a 3-row tibble. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-5
+#| echo: false
+learnr2::question(
+  "Iterating directly over an S3 vector (for (d in xs)) also strips attributes, just like ifelse(). Replace the code in that chunk to pull the 3 highest-cancellation Date values of 2013 from flights into top_storms, record class(d) and d when iterating for (d in top_storms), record class(top_storms[[i]]) and as.character(top_storms[[i]]) when iterating for (i in seq_along(top_storms)), and return both side by side in a 3-row tibble. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-5-answer
+#| echo: true
+top_storms <- flights |>
+  summarize(
+    date = make_date(year[1], month[1], day[1]),
+    canc_rate = mean(is.na(dep_time)),
+    .by = c(year, month, day)
+  ) |>
+  slice_max(canc_rate, n = 3) |>
+  pull(date)
+
+bare_class <- character()
+bare_val <- numeric()
+for (d in top_storms) {
+  bare_class <- c(bare_class, class(d))
+  bare_val <- c(bare_val, d)
+}
+
+indexed_class <- character(length(top_storms))
+indexed_date <- character(length(top_storms))
+for (i in seq_along(top_storms)) {
+  indexed_class[i] <- class(top_storms[[i]])
+  indexed_date[i] <- as.character(top_storms[[i]])
+}
+
+tibble(
+  bare_class = bare_class,
+  bare_val = bare_val,
+  indexed_class = indexed_class,
+  indexed_date = indexed_date
+)
+```
+
+###
+
+Because R's primitive `for` loop extracts elements at the C level without S3 dispatch, `for (d in top_storms)` strips the `"Date"` class and yields raw `"numeric"` day counts (`15745`, `15744`, `15848`). Work around this by iterating with `seq_along()` and calling `[[` yourself so S3 subsetting preserves `"Date"` (`2013-02-09`, `2013-02-08`, and `2013-05-23`).
+
+### Exercise 6
+
+When you do not know in advance how many iterations you need, `while (condition) action` and `repeat action` (paired with `break`) step in. Replace the code in that chunk to build daily cancelled counts `daily_c` sorted by `date`, set `half_target <- sum(daily_c$cancelled) / 2`, and count how many days it takes to reach `half_target` using first a `while (cum_w < half_target)` loop and then an equivalent `repeat` loop with `if (cum_r >= half_target) break`. Return a tibble with `total_cancelled = sum(daily_c$cancelled)`, `days_while = idx_w`, `days_repeat = idx_r`, `midpoint_date = daily_c$date[[idx_w]]`, and `cum_cancelled = cum_w`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-6
+#| echo: false
+learnr2::question(
+  "When you do not know in advance how many iterations you need, while (condition) action and repeat action (paired with break) step in. Replace the code in that chunk to build daily cancelled counts daily_c sorted by date, set half_target <- sum(daily_c$cancelled) / 2, and count how many days it takes to reach half_target using first a while (cum_w < half_target) loop and then an equivalent repeat loop with if (cum_r >= half_target) break. Return a tibble with total_cancelled = sum(daily_c$cancelled), days_while = idx_w, days_repeat = idx_r, midpoint_date = daily_c$date[[idx_w]], and cum_cancelled = cum_w. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-6-answer
+#| echo: true
+daily_c <- flights |>
+  summarize(
+    date = make_date(year[1], month[1], day[1]),
+    cancelled = sum(is.na(dep_time)),
+    .by = c(year, month, day)
+  ) |>
+  arrange(date)
+
+half_target <- sum(daily_c$cancelled) / 2
+
+idx_w <- 0L
+cum_w <- 0L
+while (cum_w < half_target) {
+  idx_w <- idx_w + 1L
+  cum_w <- cum_w + daily_c$cancelled[idx_w]
+}
+
+idx_r <- 0L
+cum_r <- 0L
+repeat {
+  idx_r <- idx_r + 1L
+  cum_r <- cum_r + daily_c$cancelled[idx_r]
+  if (cum_r >= half_target) break
+}
+
+tibble(
+  total_cancelled = sum(daily_c$cancelled),
+  days_while = idx_w,
+  days_repeat = idx_r,
+  midpoint_date = daily_c$date[[idx_w]],
+  cum_cancelled = cum_w
+)
+```
+
+###
+
+You can rewrite any `for` loop to use `while` and any `while` loop to use `repeat`, but not the converse, so it is good practice to use the least-flexible tool that solves your problem. Both loops reach half of 2013's `8,255` cancelled flights on day `163` (`2013-06-12`, `4,137` cumulative cancellations), three weeks ahead of the calendar midpoint because winter and spring storms front-load cancellations.
+
+### Exercise 7
+
+Now test the biggest performance pitfall of `for` loops: failing to preallocate the output container. Replace the code in that chunk to define three functions of `n`: `grow_c(n)` (initializing `out <- integer()` and running `out <- c(out, i)` over `seq_len(n)`), `prealloc_list(n)` (`out <- vector("list", n)` with `out[[i]] <- i`), and `prealloc_int(n)` (`out <- integer(n)` with `out[i] <- i`). Warm each function up once on `10L` with `invisible()`, then benchmark all three at `4000L` using `bench::mark(check = FALSE, iterations = 5, filter_gc = FALSE)` and `select(expression, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-7
+#| echo: false
+learnr2::question(
+  "Now test the biggest performance pitfall of for loops: failing to preallocate the output container. Replace the code in that chunk to define three functions of n: grow_c(n) (initializing out <- integer() and running out <- c(out, i) over seq_len(n)), prealloc_list(n) (out <- vector(\"list\", n) with out[[i]] <- i), and prealloc_int(n) (out <- integer(n) with out[i] <- i). Warm each function up once on 10L with invisible(), then benchmark all three at 4000L using bench::mark(check = FALSE, iterations = 5, filter_gc = FALSE) and select(expression, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-7-answer
+#| echo: true
+grow_c <- function(n) {
+  out <- integer()
+  for (i in seq_len(n)) {
+    out <- c(out, i)
+  }
+  out
+}
+
+prealloc_list <- function(n) {
+  out <- vector("list", n)
+  for (i in seq_len(n)) {
+    out[[i]] <- i
+  }
+  out
+}
+
+prealloc_int <- function(n) {
+  out <- integer(n)
+  for (i in seq_len(n)) {
+    out[i] <- i
+  }
+  out
+}
+
+invisible(grow_c(10L))
+invisible(prealloc_list(10L))
+invisible(prealloc_int(10L))
+
+bench::mark(
+  grow_c = grow_c(4000L),
+  prealloc_list = prealloc_list(4000L),
+  prealloc_int = prealloc_int(4000L),
+  check = FALSE,
+  iterations = 5,
+  filter_gc = FALSE
+) |>
+  select(expression, median, mem_alloc)
+```
+
+###
+
+If you are generating data in a loop, failing to preallocate the output container makes the loop terribly slow. Building a 4,000-integer vector with `c()` allocates `30.7 MB` of memory and runs dozens of times slower than `prealloc_list(4000L)` (`31.3 KB`) or `prealloc_int(4000L)` (`15.7 KB`).
+
+### Exercise 8
+
+Why did `grow_c(4000L)` allocate `30.7 MB` to build a `15.7 KB` vector? Measure how runtime and memory scale across five doubling sizes `n = c(500L, 1000L, 2000L, 4000L, 8000L)` using `bench::press()`. Keep the three functions and warm-up calls, store the `bench::press()` result in `loop_bench`, and print `loop_bench |> select(expression, n, median, mem_alloc)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-8
+#| echo: false
+learnr2::question(
+  "Why did grow_c(4000L) allocate 30.7 MB to build a 15.7 KB vector? Measure how runtime and memory scale across five doubling sizes n = c(500L, 1000L, 2000L, 4000L, 8000L) using bench::press(). Keep the three functions and warm-up calls, store the bench::press() result in loop_bench, and print loop_bench |> select(expression, n, median, mem_alloc). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-8-answer
+#| echo: true
+grow_c <- function(n) {
+  out <- integer()
+  for (i in seq_len(n)) {
+    out <- c(out, i)
+  }
+  out
+}
+
+prealloc_list <- function(n) {
+  out <- vector("list", n)
+  for (i in seq_len(n)) {
+    out[[i]] <- i
+  }
+  out
+}
+
+prealloc_int <- function(n) {
+  out <- integer(n)
+  for (i in seq_len(n)) {
+    out[i] <- i
+  }
+  out
+}
+
+invisible(grow_c(10L))
+invisible(prealloc_list(10L))
+invisible(prealloc_int(10L))
+
+loop_bench <- bench::press(
+  n = c(500L, 1000L, 2000L, 4000L, 8000L),
+  {
+    bench::mark(
+      grow_c = grow_c(n),
+      prealloc_list = prealloc_list(n),
+      prealloc_int = prealloc_int(n),
+      check = FALSE,
+      iterations = 5,
+      filter_gc = FALSE
+    )
+  }
+)
+
+loop_bench |>
+  select(expression, n, median, mem_alloc)
+```
+
+###
+
+On iteration `i`, `c(out, i)` allocates a brand-new vector of length `i` and copies all `i - 1` old elements into it, copying $1 + 2 + \dots + n = n(n + 1)/2$ integers in total. At `n = 8,000`, `grow_c` allocates `122.5 MB` (`32,004,000` four-byte integers plus vector headers), whereas `prealloc_list` allocates `62.5 KB` and `prealloc_int` allocates `31.3 KB`.
+
+### Exercise 9
+
+Compute the exact memory-growth factor each time `n` doubles. Pipe `loop_bench` into `mutate()` and `select()` to keep `method = as.character(expression)`, `n`, `ms = round(as.numeric(median) * 1000, 2)`, and `kb = round(as.numeric(mem_alloc) / 1024, 1)`, sort by `method` and `n`, add `mem_ratio = round(kb / lag(kb), 1)` with `.by = method`, and print all 15 rows with `print(n = 15)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: loops-9
+#| echo: false
+learnr2::question(
+  "Compute the exact memory-growth factor each time n doubles. Pipe loop_bench into mutate() and select() to keep method = as.character(expression), n, ms = round(as.numeric(median) * 1000, 2), and kb = round(as.numeric(mem_alloc) / 1024, 1), sort by method and n, add mem_ratio = round(kb / lag(kb), 1) with .by = method, and print all 15 rows with print(n = 15). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-9-answer
+#| echo: true
+loop_bench |>
+  mutate(
+    method = as.character(expression),
+    ms = round(as.numeric(median) * 1000, 2),
+    kb = round(as.numeric(mem_alloc) / 1024, 1)
+  ) |>
+  select(method, n, ms, kb) |>
+  arrange(method, n) |>
+  mutate(mem_ratio = round(kb / lag(kb), 1), .by = method) |>
+  print(n = 15)
+```
+
+###
+
+Every time `n` doubles, `grow_c` quadruples its memory footprint (`mem_ratio` is `3.9` then `4.0`, `4.0`, `4.0`) and shoots upward in runtime, the unmistakable signature of $O(n^2)$ quadratic scaling. Both `prealloc_int` and `prealloc_list` have `mem_ratio` equal to `2.0` at every step, confirming $O(n)$ linear scaling and running an order of magnitude faster at `n = 8,000`.
+
+### Exercise 10
+
+Pipe `loop_bench` with `method = as.character(expression)` and unrounded `ms = as.numeric(median) * 1000` into **ggplot2** to plot `ms` on the y-axis against `n` on the x-axis colored by `method` using `geom_line()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: loops-10
+#| echo: false
+learnr2::question(
+  "Pipe loop_bench with method = as.character(expression) and unrounded ms = as.numeric(median) * 1000 into ggplot2 to plot ms on the y-axis against n on the x-axis colored by method using geom_line(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-10-answer
+#| echo: true
+#| fig-alt: "Line chart of median execution time in milliseconds against vector size n from 500 to 8,000 for grow_c, prealloc_int, and prealloc_list. The grow_c curve bends sharply upward in a quadratic parabola, while prealloc_int and prealloc_list hug the bottom axis near 0 ms across all five sizes."
+loop_bench |>
+  mutate(
+    method = as.character(expression),
+    ms = as.numeric(median) * 1000
+  ) |>
+  ggplot(aes(x = n, y = ms, color = method)) +
+  geom_line()
+```
+
+###
+
+The upward bend of `grow_c` makes the cost of repeated copying visible immediately, while `prealloc_list` and `prealloc_int` stay nearly flat along the horizontal axis. Adding points at the five benchmarked sizes, comma-formatted `n` labels, `ms` units, and clean strategy names will turn this raw benchmark curve into a finished graphic.
+
+### Exercise 11
+
+Improve the plot. Add `geom_point()`, format the x-axis with `scales::label_comma()` and the y-axis with `scales::label_number(suffix = " ms")` from **scales**, relabel the three strategies `"Grow with c()"`, `"Preallocate list"`, and `"Preallocate integer"` with `scale_color_discrete()`, and add `theme_minimal()`, a title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: loops-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add geom_point(), format the x-axis with scales::label_comma() and the y-axis with scales::label_number(suffix = \" ms\") from scales, relabel the three strategies \"Grow with c()\", \"Preallocate list\", and \"Preallocate integer\" with scale_color_discrete(), and add theme_minimal(), a title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: loops-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart of median loop execution time in milliseconds across vector sizes from 500 to 8,000 comparing Grow with c(), Preallocate list, and Preallocate integer. Grow with c() curves steeply upward in quadratic O(n^2) time, whereas Preallocate list and Preallocate integer scale linearly near the bottom across all 8,000 elements."
+loop_bench |>
+  mutate(
+    method = as.character(expression),
+    ms = as.numeric(median) * 1000
+  ) |>
+  ggplot(aes(x = n, y = ms, color = method)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_number(suffix = " ms")) +
+  scale_color_discrete(
+    breaks = c("grow_c", "prealloc_list", "prealloc_int"),
+    labels = c("Grow with c()", "Preallocate list", "Preallocate integer")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Loop Runtime by Vector Size and Allocation Strategy",
+    subtitle = "Growing a vector with c() climbs quadratically in O(n^2) time, while preallocating\nwith vector() or integer() scales linearly in O(n) time",
+    x = "Number of elements (n)",
+    y = "Median execution time",
+    color = "Strategy",
+    caption = "Source: R loop benchmarks measured with bench::press() (5 iterations per size)"
+  )
+```
+
+###
+
+Preallocating `vector("list", n)` or `integer(n)` eliminates `122.4 MB` of wasted copies at `n = 8,000` and turns quadratic slowdowns into fast linear scaling. For most data analysis tasks you will not even need to write the preallocation boilerplate yourself because functionals like `map()` from **purrr** and `lapply()` preallocate their output containers automatically.
+
+## Summary
+
+This tutorial covered [Chapter 5: Control flow](https://adv-r.hadley.nz/control-flow.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how R evaluates choices with `if`, `ifelse()`, `case_when()` from **dplyr**, and `switch()`, and how to avoid the speed, empty-vector, and S3 attribute pitfalls of `for`, `while`, and `repeat` loops.
+
+For a deeper look at why `ifelse()` has unpredictable return types and how **[vctrs](https://vctrs.r-lib.org/)** enforces predictable rules in `if_else()` and `case_when()`, read [Type and size stability](https://vctrs.r-lib.org/articles/stability.html#ifelse). For worked solutions to the exercises in Chapter 5, read [Chapter 5: Control flow](https://advanced-r-solutions.rbind.io/control-flow.html) in *Advanced R Solutions* by Malte Grosser and Henning Bumann.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/control-flow/blob/main/analysis.qmd
+```
+
+###
+
+Assigning the result of an `if` expression directly (`x <- if (cond) a else b`) works cleanly when the whole statement fits on one line, while multi-line branches belong inside curly braces `{}` for readability.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/control-flow/
+```
+
+###
+
+Whenever you write a `for` loop in R, check three habits before running it: preallocate the output with `vector()`, iterate over `seq_along(x)` rather than `1:length(x)`, and index elements with `[[` so S3 classes stay intact.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "control-flow")
+```

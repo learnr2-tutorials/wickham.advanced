@@ -1,0 +1,1256 @@
+---
+title: "S3"
+subtitle: "How S3 constructors and validators rescue flight clock times from integer arithmetic bugs, and how generics, inheritance, and namespace registration organize base and tidyverse classes."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 13
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+library(vctrs)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 13: S3](https://adv-r.hadley.nz/s3.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how R's S3 object-oriented system builds classes on top of base types using attributes, constructors, validators, and helpers, and how generics, `UseMethod()`, `NextMethod()`, and **[vctrs](https://vctrs.r-lib.org/)** dispatch methods across inheritance hierarchies.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `s3`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"S3"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named s3. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"S3\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+S3 is R's first and simplest object-oriented system, and there is a real elegance in its minimalism: you cannot take away any part of it and still have a useful OO system. S3 is the only OO system used in base R and **[stats](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/00Index.html)**, and it is the most commonly used system on CRAN.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, **[lobstr](https://lobstr.r-lib.org/)**, **[sloop](https://sloop.r-lib.org/)**, and **vctrs**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, nycflights13, lobstr, sloop, and vctrs, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+library(lobstr)
+library(sloop)
+library(vctrs)
+```
+
+###
+
+The interactive helpers in **sloop** let us inspect function types, method tables, and live S3 dispatch, while **vctrs** supplies modern restoration tools for subclassable vectors. Coupling the theoretical mechanics of S3 with real flight records in **nycflights13** shows why well-designed classes prevent silent data bugs.
+
+## S3 basics and safe classes
+
+An S3 object is a base vector carrying at least a `class` attribute, governed by conventions that you enforce yourself through a constructor, a validator, and a helper. This topic inspects S3 objects in `flights` from **nycflights13**, discovers why bare `HHMM` integer clock columns corrupt 30.4% of raw delay differences, and builds a safe `hm_time` S3 class.
+
+### Exercise 1
+
+Start a new chunk that inspects all 19 columns of `flights` by building a tibble with `column = names(flights)`, `base_type = map_chr(flights, typeof)` from **[purrr](https://purrr.tidyverse.org/)**, `oo_system = map_chr(flights, otype)`, and `class_attr = map_chr(flights, \(x) paste(attr(x, "class"), collapse = ", "))`, printed with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that inspects all 19 columns of flights by building a tibble with column = names(flights), base_type = map_chr(flights, typeof) from purrr, oo_system = map_chr(flights, otype), and class_attr = map_chr(flights, \\(x) paste(attr(x, \"class\"), collapse = \", \")), printed with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-1-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  base_type = map_chr(flights, typeof),
+  oo_system = map_chr(flights, otype),
+  class_attr = map_chr(flights, \(x) paste(attr(x, "class"), collapse = ", "))
+) |>
+  print(n = 19)
+```
+
+###
+
+An S3 object is a base type with at least a `class` attribute, while other attributes may store supporting metadata. Out of all 19 columns in `flights`, 18 are bare base vectors (`oo_system == "base"`) and only `time_hour` is an S3 object (`"POSIXct, POSIXt"`) built on a `double` vector.
+
+### Exercise 2
+
+Replace the code in that chunk to store `x <- flights$time_hour[1:3]` and print `x`, `attributes(x)`, and `unclass(x)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to store x <- flights$time_hour[1:3] and print x, attributes(x), and unclass(x). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-2-answer
+#| echo: true
+x <- flights$time_hour[1:3]
+x
+attributes(x)
+unclass(x)
+```
+
+###
+
+You can get the underlying base type by calling `unclass()`, which strips the `class` attribute and causes the object to lose its special behaviour. Once `"POSIXct"` and `"POSIXt"` are removed, `x` prints as raw `double` values of `1357034400` seconds since 1970-01-01 UTC while keeping its `tzone = "America/New_York"` attribute.
+
+### Exercise 3
+
+An S3 object behaves differently from its base type whenever it is passed to a *generic* function. Replace the code in that chunk to build a two-column tibble comparing `fn = c("print", "str", "unclass", "t.test", "t.data.frame")` against `kind`, computed by calling `paste(ftype(...), collapse = " ")` directly on each of those five functions. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-3
+#| echo: false
+learnr2::question(
+  "An S3 object behaves differently from its base type whenever it is passed to a generic function. Replace the code in that chunk to build a two-column tibble comparing fn = c(\"print\", \"str\", \"unclass\", \"t.test\", \"t.data.frame\") against kind, computed by calling paste(ftype(...), collapse = \" \") directly on each of those five functions. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-3-answer
+#| echo: true
+tibble(
+  fn = c("print", "str", "unclass", "t.test", "t.data.frame"),
+  kind = c(
+    paste(ftype(print), collapse = " "),
+    paste(ftype(str), collapse = " "),
+    paste(ftype(unclass), collapse = " "),
+    paste(ftype(t.test), collapse = " "),
+    paste(ftype(t.data.frame), collapse = " ")
+  )
+)
+```
+
+###
+
+Generally, you can identify an S3 method by the presence of `.` in the function name, though several base R functions written before S3 use `.` simply to join words. Checking with `ftype()` confirms that `print()`, `str()`, and `t.test()` are `"S3 generic"` functions, `unclass()` is `"primitive"`, and `t.data.frame()` is an `"S3 method"` of the matrix transpose generic `t()`.
+
+### Exercise 4
+
+Replace the code in that chunk to inspect method dispatch on `s3_dispatch(print(flights$time_hour[1:3]))`, list all methods of `mean()` with `s3_methods_generic("mean")`, and view the unexported `Date` method for `weighted.mean()` using `s3_get_method(weighted.mean.Date)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to inspect method dispatch on s3_dispatch(print(flights$time_hour[1:3])), list all methods of mean() with s3_methods_generic(\"mean\"), and view the unexported Date method for weighted.mean() using s3_get_method(weighted.mean.Date). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-4-answer
+#| echo: true
+s3_dispatch(print(flights$time_hour[1:3]))
+s3_methods_generic("mean")
+s3_get_method(weighted.mean.Date)
+```
+
+###
+
+Unlike ordinary functions, most S3 methods live inside a package namespace and are not exported to the global environment, which is why `s3_methods_generic("mean")` marks `quosure` and `vctrs_vctr` with `visible == FALSE`. In `s3_dispatch()`, `=>` marks the called method (`print.POSIXct`) and `*` marks an existing fallback (`print.default`), while `s3_get_method()` retrieves `weighted.mean.Date()` directly from **stats**.
+
+### Exercise 5
+
+Because `dep_time` and `sched_dep_time` in `flights` are bare `integer` vectors in `HHMM` format (`517` for 05:17, `600` for 06:00) with no S3 class, R lets you subtract them as base-100 numbers. Replace the code in that chunk to filter `flights` with **[dplyr](https://dplyr.tidyverse.org/)** to `!is.na(dep_time)` and `!is.na(dep_delay)`, compute `naive_diff = dep_time - sched_dep_time` and `error = naive_diff - dep_delay`, and display the top 8 error values with `count(error, sort = TRUE) |> head(8)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-5
+#| echo: false
+learnr2::question(
+  "Because dep_time and sched_dep_time in flights are bare integer vectors in HHMM format (517 for 05:17, 600 for 06:00) with no S3 class, R lets you subtract them as base-100 numbers. Replace the code in that chunk to filter flights with dplyr to !is.na(dep_time) and !is.na(dep_delay), compute naive_diff = dep_time - sched_dep_time and error = naive_diff - dep_delay, and display the top 8 error values with count(error, sort = TRUE) |> head(8). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-5-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    naive_diff = dep_time - sched_dep_time,
+    error = naive_diff - dep_delay
+  ) |>
+  count(error, sort = TRUE) |>
+  head(8)
+```
+
+###
+
+Since S3 and base R impose few built-in constraints on raw vectors, subtracting `HHMM` integers produces `error == 0` only when departure and schedule sit in the same clock hour (`228,744` flights). Crossing one hour boundary (`600 - 555 = 45` instead of `5` minutes) injects `-40` on `43,801` early flights and `+40` on `39,331` late flights, while rolling past midnight (`5 - 2355 = -2350` instead of `+10`) injects `-2,360` on `321` flights.
+
+### Exercise 6
+
+To prevent foot-bullet intersections when creating your own S3 class, the chapter recommends three functions: a low-level *constructor*, a *validator*, and a user-friendly *helper*. Replace the code in that chunk to write a constructor `new_hm_time <- function(x = integer())` storing minutes since midnight that checks `stopifnot(is.integer(x))` and calls `structure(x, class = "hm_time")`, then print `typeof()`, `class()`, and `inherits(..., "hm_time")` on `new_hm_time(c(0L, 317L, 1439L))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-6
+#| echo: false
+learnr2::question(
+  "To prevent foot-bullet intersections when creating your own S3 class, the chapter recommends three functions: a low-level constructor, a validator, and a user-friendly helper. Replace the code in that chunk to write a constructor new_hm_time <- function(x = integer()) storing minutes since midnight that checks stopifnot(is.integer(x)) and calls structure(x, class = \"hm_time\"), then print typeof(), class(), and inherits(..., \"hm_time\") on new_hm_time(c(0L, 317L, 1439L)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-6-answer
+#| echo: true
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+sample_hm <- new_hm_time(c(0L, 317L, 1439L))
+typeof(sample_hm)
+class(sample_hm)
+inherits(sample_hm, "hm_time")
+```
+
+###
+
+S3 does not provide a formal definition of a class, so you must enforce a consistent base type and attribute structure yourself with a constructor named `new_myclass()`. Because constructors are developer tools called in performance-sensitive places, `new_hm_time()` checks only `is.integer(x)` and skips expensive per-element value checks.
+
+### Exercise 7
+
+Keep `new_hm_time()` in that chunk and add a validator `validate_hm_time <- function(x)` that extracts `values <- unclass(x)`, checks `bad <- !is.na(values) & (values < 0L | values >= 1440L)`, calls `stop(..., call. = FALSE)` naming `sum(bad)` if `any(bad)` is `TRUE`, and returns `x`. Convert `flights$dep_time` via `raw_mins <- (flights$dep_time %/% 100L) * 60L + (flights$dep_time %% 100L)`, capture `validate_hm_time(new_hm_time(raw_mins))` with `tryCatch(..., error = conditionMessage)`, and summarize how many rows in `flights` have `dep_time == 2400` or `arr_time == 2400`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-7
+#| echo: false
+learnr2::question(
+  "Keep new_hm_time() in that chunk and add a validator validate_hm_time <- function(x) that extracts values <- unclass(x), checks bad <- !is.na(values) & (values < 0L | values >= 1440L), calls stop(..., call. = FALSE) naming sum(bad) if any(bad) is TRUE, and returns x. Convert flights$dep_time via raw_mins <- (flights$dep_time %/% 100L) * 60L + (flights$dep_time %% 100L), capture validate_hm_time(new_hm_time(raw_mins)) with tryCatch(..., error = conditionMessage), and summarize how many rows in flights have dep_time == 2400 or arr_time == 2400. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-7-answer
+#| echo: true
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+validate_hm_time <- function(x) {
+  values <- unclass(x)
+  bad <- !is.na(values) & (values < 0L | values >= 1440L)
+  if (any(bad)) {
+    stop(
+      paste0(
+        "All non-missing `hm_time` values must lie in [0, 1439], found ",
+        sum(bad), " out of range"
+      ),
+      call. = FALSE
+    )
+  }
+  x
+}
+
+raw_mins <- (flights$dep_time %/% 100L) * 60L + (flights$dep_time %% 100L)
+tryCatch(
+  validate_hm_time(new_hm_time(raw_mins)),
+  error = conditionMessage
+)
+
+flights |>
+  summarize(
+    dep_2400 = sum(dep_time == 2400, na.rm = TRUE),
+    arr_2400 = sum(arr_time == 2400, na.rm = TRUE)
+  )
+```
+
+###
+
+Rather than encumbering the constructor with complicated checks, putting them in a separate validator lets you catch malformed data at system boundaries while keeping internal construction fast. Here `validate_hm_time()` immediately catches 29 departures recorded as `2400` (`1,440` minutes, or 24:00 instead of 00:00), an encoding quirk that also appears 150 times in `arr_time`.
+
+### Exercise 8
+
+Add the user-friendly helper `hm_time <- function(x = integer())` to that chunk: coerce `x <- as.integer(x)`, normalize midnight with `x <- if_else(x == 2400L, 0L, x)`, split `hours <- x %/% 100L` and `mins <- x %% 100L`, stop if any non-missing `mins` lies outside `0:59`, and return `validate_hm_time(new_hm_time(hours * 60L + mins))`. On departed flights (`!is.na(dep_time)`, `!is.na(dep_delay)`), compute `raw_diff = unclass(hm_time(dep_time)) - unclass(hm_time(sched_dep_time))`, wrap overnight rollovers via `hm_delay = if_else(raw_diff < -720L, raw_diff + 1440L, raw_diff)`, and summarize `departed = n()`, `naive_errors = sum((dep_time - sched_dep_time) != dep_delay)`, `pct_naive_wrong = round(mean((dep_time - sched_dep_time) != dep_delay), 3)`, and `hm_errors = sum(hm_delay != dep_delay)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-8
+#| echo: false
+learnr2::question(
+  "Add the user-friendly helper hm_time <- function(x = integer()) to that chunk: coerce x <- as.integer(x), normalize midnight with x <- if_else(x == 2400L, 0L, x), split hours <- x %/% 100L and mins <- x %% 100L, stop if any non-missing mins lies outside 0:59, and return validate_hm_time(new_hm_time(hours * 60L + mins)). On departed flights (!is.na(dep_time), !is.na(dep_delay)), compute raw_diff = unclass(hm_time(dep_time)) - unclass(hm_time(sched_dep_time)), wrap overnight rollovers via hm_delay = if_else(raw_diff < -720L, raw_diff + 1440L, raw_diff), and summarize departed = n(), naive_errors = sum((dep_time - sched_dep_time) != dep_delay), pct_naive_wrong = round(mean((dep_time - sched_dep_time) != dep_delay), 3), and hm_errors = sum(hm_delay != dep_delay). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-8-answer
+#| echo: true
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+validate_hm_time <- function(x) {
+  values <- unclass(x)
+  bad <- !is.na(values) & (values < 0L | values >= 1440L)
+  if (any(bad)) {
+    stop(
+      paste0(
+        "All non-missing `hm_time` values must lie in [0, 1439], found ",
+        sum(bad), " out of range"
+      ),
+      call. = FALSE
+    )
+  }
+  x
+}
+
+hm_time <- function(x = integer()) {
+  x <- as.integer(x)
+  x <- if_else(x == 2400L, 0L, x)
+  hours <- x %/% 100L
+  mins <- x %% 100L
+  if (any(!is.na(mins) & (mins < 0L | mins >= 60L))) {
+    stop("Minutes must lie in [0, 59]", call. = FALSE)
+  }
+  validate_hm_time(new_hm_time(hours * 60L + mins))
+}
+
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    raw_diff = unclass(hm_time(dep_time)) - unclass(hm_time(sched_dep_time)),
+    hm_delay = if_else(raw_diff < -720L, raw_diff + 1440L, raw_diff)
+  ) |>
+  summarize(
+    departed = n(),
+    naive_errors = sum((dep_time - sched_dep_time) != dep_delay),
+    pct_naive_wrong = round(mean((dep_time - sched_dep_time) != dep_delay), 3),
+    hm_errors = sum(hm_delay != dep_delay)
+  )
+```
+
+###
+
+A helper should share the class name, perform convenient input conversions, and finish by calling both the constructor and the validator. While raw `HHMM` subtraction gets `99,777` of `328,521` flights wrong (`30.4%`, or `0.304`), `hm_time()` matches `dep_delay` on `328,497` flights (`99.993%`), missing only the `24` flights delayed past 12 hours where clock time without a date cannot distinguish days.
+
+### Exercise 9
+
+Keep the three `hm_time` functions in that chunk and summarize how raw `HHMM` errors evolve across scheduled `hour` (`5` to `23`). Classify each flight into `"Exact"` when `(dep_time - sched_dep_time) == dep_delay`, `"Midnight rollover"` when `unclass(hm_time(dep_time)) < unclass(hm_time(sched_dep_time)) & dep_delay > 0`, and `"Hour rollover"` otherwise, then summarize `flights = n()`, `pct_hour = round(mean(err_type == "Hour rollover"), 2)`, `pct_midnight = round(mean(err_type == "Midnight rollover"), 2)`, and `mean_naive = round(mean(dep_time - sched_dep_time), 0)` by `hour`, sorted by `hour` and printed with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-9
+#| echo: false
+learnr2::question(
+  "Keep the three hm_time functions in that chunk and summarize how raw HHMM errors evolve across scheduled hour (5 to 23). Classify each flight into \"Exact\" when (dep_time - sched_dep_time) == dep_delay, \"Midnight rollover\" when unclass(hm_time(dep_time)) < unclass(hm_time(sched_dep_time)) & dep_delay > 0, and \"Hour rollover\" otherwise, then summarize flights = n(), pct_hour = round(mean(err_type == \"Hour rollover\"), 2), pct_midnight = round(mean(err_type == \"Midnight rollover\"), 2), and mean_naive = round(mean(dep_time - sched_dep_time), 0) by hour, sorted by hour and printed with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-9-answer
+#| echo: true
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+validate_hm_time <- function(x) {
+  values <- unclass(x)
+  bad <- !is.na(values) & (values < 0L | values >= 1440L)
+  if (any(bad)) {
+    stop(
+      paste0(
+        "All non-missing `hm_time` values must lie in [0, 1439], found ",
+        sum(bad), " out of range"
+      ),
+      call. = FALSE
+    )
+  }
+  x
+}
+
+hm_time <- function(x = integer()) {
+  x <- as.integer(x)
+  x <- if_else(x == 2400L, 0L, x)
+  hours <- x %/% 100L
+  mins <- x %% 100L
+  if (any(!is.na(mins) & (mins < 0L | mins >= 60L))) {
+    stop("Minutes must lie in [0, 59]", call. = FALSE)
+  }
+  validate_hm_time(new_hm_time(hours * 60L + mins))
+}
+
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    dep_m = unclass(hm_time(dep_time)),
+    sched_m = unclass(hm_time(sched_dep_time)),
+    err_type = case_when(
+      (dep_time - sched_dep_time) == dep_delay ~ "Exact",
+      dep_m < sched_m & dep_delay > 0 ~ "Midnight rollover",
+      TRUE ~ "Hour rollover"
+    )
+  ) |>
+  summarize(
+    flights = n(),
+    pct_hour = round(mean(err_type == "Hour rollover"), 2),
+    pct_midnight = round(mean(err_type == "Midnight rollover"), 2),
+    mean_naive = round(mean(dep_time - sched_dep_time), 0),
+    .by = hour
+  ) |>
+  arrange(hour) |>
+  print(n = 19)
+```
+
+###
+
+S3 is flexible enough to let you do things that are quite ill-advised, and leaving clock times as bare integers produces two distinct failure modes across the day. Hour-boundary errors climb from 22% (`0.22`) at 8 AM to 40% (`0.4`) at 9 PM as delays build, before midnight rollovers spike to 40% (`0.4`) at 11 PM (`hour == 23`) and pull `mean_naive` down to `-885` minutes.
+
+### Exercise 10
+
+Pipe unrounded `Hour rollover` and `Midnight rollover` shares by `hour` into `pivot_longer()` from **[tidyr](https://tidyr.tidyverse.org/)** and draw a stacked bar chart (`geom_col()`) in **[ggplot2](https://ggplot2.tidyverse.org/)** with `hour` on the x-axis, share of flights on the y-axis, and error type as `fill`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: s3-basics-and-safe-classes-10
+#| echo: false
+learnr2::question(
+  "Pipe unrounded Hour rollover and Midnight rollover shares by hour into pivot_longer() from tidyr and draw a stacked bar chart (geom_col()) in ggplot2 with hour on the x-axis, share of flights on the y-axis, and error type as fill. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-10-answer
+#| echo: true
+#| fig-alt: "Stacked bar chart of the share of departed flights miscalculated by raw HHMM subtraction across scheduled hours 5 through 23, split between Hour rollover and Midnight rollover. Total error stays between 0.21 and 0.42 in every hour, dominated by Hour rollover through hour 21 before Midnight rollover surges to 0.40 in hour 23."
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+validate_hm_time <- function(x) {
+  values <- unclass(x)
+  bad <- !is.na(values) & (values < 0L | values >= 1440L)
+  if (any(bad)) {
+    stop(
+      paste0(
+        "All non-missing `hm_time` values must lie in [0, 1439], found ",
+        sum(bad), " out of range"
+      ),
+      call. = FALSE
+    )
+  }
+  x
+}
+
+hm_time <- function(x = integer()) {
+  x <- as.integer(x)
+  x <- if_else(x == 2400L, 0L, x)
+  hours <- x %/% 100L
+  mins <- x %% 100L
+  if (any(!is.na(mins) & (mins < 0L | mins >= 60L))) {
+    stop("Minutes must lie in [0, 59]", call. = FALSE)
+  }
+  validate_hm_time(new_hm_time(hours * 60L + mins))
+}
+
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    dep_m = unclass(hm_time(dep_time)),
+    sched_m = unclass(hm_time(sched_dep_time)),
+    err_type = case_when(
+      (dep_time - sched_dep_time) == dep_delay ~ "Exact",
+      dep_m < sched_m & dep_delay > 0 ~ "Midnight rollover",
+      TRUE ~ "Hour rollover"
+    )
+  ) |>
+  summarize(
+    `Hour rollover` = mean(err_type == "Hour rollover"),
+    `Midnight rollover` = mean(err_type == "Midnight rollover"),
+    .by = hour
+  ) |>
+  pivot_longer(-hour, names_to = "error_type", values_to = "share") |>
+  ggplot(aes(x = hour, y = share, fill = error_type)) +
+  geom_col()
+```
+
+###
+
+No scheduled departure hour escapes unscathed: at least 21.5% of flights are miscalculated even at 8 AM, when delays are mildest. After 8 PM, the composition flips sharply from 40-minute hour-boundary shifts to `-2,360`-unit midnight rollovers as late departures spill past 00:00.
+
+### Exercise 11
+
+Improve the plot. Format the y-axis as percentages with `scales::label_percent()` from **[scales](https://scales.r-lib.org/)**, set x-axis breaks at `seq(5, 23, by = 2)`, and give the plot `theme_minimal()`, a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: s3-basics-and-safe-classes-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Format the y-axis as percentages with scales::label_percent() from scales, set x-axis breaks at seq(5, 23, by = 2), and give the plot theme_minimal(), a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: s3-basics-and-safe-classes-11-answer
+#| echo: true
+#| fig-alt: "Polished stacked bar chart showing the percentage of NYC departed flights miscalculated by raw HHMM subtraction across scheduled hours 5 to 23. Error rates rise from 21.5% at hour 8 to 42.4% at hour 21 from hour rollovers, while midnight rollovers reach 40.0% of all hour-23 departures."
+new_hm_time <- function(x = integer()) {
+  stopifnot(is.integer(x))
+  structure(x, class = "hm_time")
+}
+
+validate_hm_time <- function(x) {
+  values <- unclass(x)
+  bad <- !is.na(values) & (values < 0L | values >= 1440L)
+  if (any(bad)) {
+    stop(
+      paste0(
+        "All non-missing `hm_time` values must lie in [0, 1439], found ",
+        sum(bad), " out of range"
+      ),
+      call. = FALSE
+    )
+  }
+  x
+}
+
+hm_time <- function(x = integer()) {
+  x <- as.integer(x)
+  x <- if_else(x == 2400L, 0L, x)
+  hours <- x %/% 100L
+  mins <- x %% 100L
+  if (any(!is.na(mins) & (mins < 0L | mins >= 60L))) {
+    stop("Minutes must lie in [0, 59]", call. = FALSE)
+  }
+  validate_hm_time(new_hm_time(hours * 60L + mins))
+}
+
+flights |>
+  filter(!is.na(dep_time), !is.na(dep_delay)) |>
+  mutate(
+    dep_m = unclass(hm_time(dep_time)),
+    sched_m = unclass(hm_time(sched_dep_time)),
+    err_type = case_when(
+      (dep_time - sched_dep_time) == dep_delay ~ "Exact",
+      dep_m < sched_m & dep_delay > 0 ~ "Midnight rollover",
+      TRUE ~ "Hour rollover"
+    )
+  ) |>
+  summarize(
+    `Hour rollover` = mean(err_type == "Hour rollover"),
+    `Midnight rollover` = mean(err_type == "Midnight rollover"),
+    .by = hour
+  ) |>
+  pivot_longer(-hour, names_to = "error_type", values_to = "share") |>
+  ggplot(aes(x = hour, y = share, fill = error_type)) +
+  geom_col() +
+  scale_x_continuous(breaks = seq(5, 23, by = 2)) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  theme_minimal() +
+  labs(
+    title = "Flights Miscalculated by Raw HHMM Subtraction",
+    subtitle = "Treating clock times as bare integers corrupts 30.4% of delays, peaking at 42.4%\nat 9 PM before midnight rollovers hit 40.0% of 11 PM departures",
+    x = "Scheduled departure hour (24-hour clock)",
+    y = "Departed flights with wrong delay",
+    fill = "Error mechanism",
+    caption = "Source: nycflights13 package (n = 328,521 departed flights, 2013)"
+  )
+```
+
+###
+
+Encoding minutes since midnight inside `hm_time()` eliminates all `99,777` base-100 arithmetic bugs while catching the `29` malformed `2400` timestamps at construction time. Separating `new_hm_time()`, `validate_hm_time()`, and `hm_time()` gives users safe conversions without slowing down internal methods.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Build hm_time S3 class for flight clock times
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: s3-basics-and-safe-classes-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message \"Build hm_time S3 class for flight clock times\" and push. In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+s3 $ git log --oneline -3
+a1b2c3d Build hm_time S3 class for flight clock times
+e4f5g6h Load packages and configure analysis.qmd
+i7j8k9l Initial setup with analysis.qmd and .gitignore
+```
+
+###
+
+With our `hm_time` constructor, validator, and helper committed, the next step is teaching R generics how to format, print, subset, and inherit from S3 classes.
+
+## Generics, inheritance, and dispatch
+
+S3 generics dispatch methods via `UseMethod()`, support vector, record, data-frame, and scalar object styles, and share behaviour across subclasses through `NextMethod()` and `vec_restore()`. This topic builds methods and subclasses for `hm_time`, measures the 6.5-to-1 memory cost of record-style `POSIXlt` over vector-style `POSIXct`, and maps method visibility across 12 base and **tidyverse** classes.
+
+### Exercise 1
+
+Start a new chunk that defines `format.hm_time(x, ...)` (formatting non-missing minutes as `"%02d:%02d"` with `sprintf()`), `print.hm_time(x, ...)` (printing `<hm_time[n]>` and unquoted `format(x)` before returning `invisible(x)`), and a new S3 generic `clock_period <- function(x) UseMethod("clock_period")` with `clock_period.hm_time(x)` labeling hours `< 12` `"Morning"`, `< 17` `"Afternoon"`, and `>= 17` `"Evening"`. Print `first_six <- hm_time(flights$dep_time[1:6])`, `s3_dispatch(print(first_six))`, and `table(clock_period(hm_time(flights$dep_time)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that defines format.hm_time(x, ...) (formatting non-missing minutes as \"%02d:%02d\" with sprintf()), print.hm_time(x, ...) (printing <hm_time[n]> and unquoted format(x) before returning invisible(x)), and a new S3 generic clock_period <- function(x) UseMethod(\"clock_period\") with clock_period.hm_time(x) labeling hours < 12 \"Morning\", < 17 \"Afternoon\", and >= 17 \"Evening\". Print first_six <- hm_time(flights$dep_time[1:6]), s3_dispatch(print(first_six)), and table(clock_period(hm_time(flights$dep_time))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-1-answer
+#| echo: true
+format.hm_time <- function(x, ...) {
+  v <- unclass(x)
+  if_else(is.na(v), NA_character_, sprintf("%02d:%02d", v %/% 60L, v %% 60L))
+}
+
+print.hm_time <- function(x, ...) {
+  cat("<hm_time[", length(x), "]>\n", sep = "")
+  print(format(x), quote = FALSE)
+  invisible(x)
+}
+
+clock_period <- function(x) {
+  UseMethod("clock_period")
+}
+
+clock_period.hm_time <- function(x) {
+  h <- unclass(x) %/% 60L
+  case_when(
+    is.na(h) ~ NA_character_,
+    h < 12L ~ "Morning",
+    h < 17L ~ "Afternoon",
+    TRUE ~ "Evening"
+  )
+}
+
+first_six <- hm_time(flights$dep_time[1:6])
+first_six
+s3_dispatch(print(first_six))
+table(clock_period(hm_time(flights$dep_time)))
+```
+
+###
+
+Most S3 generics consist solely of a call to `UseMethod()`, which constructs `paste0("generic", ".", c(class(x), "default"))` and dispatches to the first matching method without re-evaluating arguments. Here `print()` routes `first_six` to `=> print.hm_time` (`05:17` through `05:54`), and `clock_period()` classifies all departed flights into `131,052` morning, `98,617` afternoon, and `98,852` evening departures.
+
+### Exercise 2
+
+Vector-style classes like `hm_time` and `POSIXct` satisfy `length(x) == observations`, whereas record, data-frame, and scalar S3 objects break that rule. Replace the code in that chunk to compare `vector_POSIXct = flights$time_hour`, `record_POSIXlt = as.POSIXlt(flights$time_hour)`, `data_frame = flights`, and `scalar_lm = lm(arr_delay ~ dep_delay, data = flights)` in a tibble with `base_type = typeof(z)`, `s3_len = length(z)`, `raw_len = length(unclass(z))`, and `size_mb = round(as.numeric(obj_size(z)) / 1e6, 1)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-2
+#| echo: false
+learnr2::question(
+  "Vector-style classes like hm_time and POSIXct satisfy length(x) == observations, whereas record, data-frame, and scalar S3 objects break that rule. Replace the code in that chunk to compare vector_POSIXct = flights$time_hour, record_POSIXlt = as.POSIXlt(flights$time_hour), data_frame = flights, and scalar_lm = lm(arr_delay ~ dep_delay, data = flights) in a tibble with base_type = typeof(z), s3_len = length(z), raw_len = length(unclass(z)), and size_mb = round(as.numeric(obj_size(z)) / 1e6, 1). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-2-answer
+#| echo: true
+styles <- list(
+  vector_POSIXct = flights$time_hour,
+  record_POSIXlt = as.POSIXlt(flights$time_hour),
+  data_frame = flights,
+  scalar_lm = lm(arr_delay ~ dep_delay, data = flights)
+)
+
+tibble(
+  object = names(styles),
+  base_type = map_chr(styles, typeof),
+  s3_len = map_int(styles, length),
+  raw_len = map_int(styles, \(z) length(unclass(z))),
+  size_mb = round(map_dbl(styles, \(z) as.numeric(obj_size(z)) / 1e6), 1)
+)
+```
+
+###
+
+Record-style objects use a list of equal-length vectors and override `length()` and subsetting to conceal that implementation detail, whereas data frames expose their columns (`length` `19`) and scalar objects like `lm` store one fitted model as a `13`-element list (`22.3` MB). Although `POSIXct` and `POSIXlt` both report `s3_len = 336,776`, `unclass()` reveals `POSIXlt`'s `11`-component list taking `17.5` MB, nearly `6.5` times the `2.7` MB of `POSIXct`.
+
+### Exercise 3
+
+Without a `[` method, subsetting `first_six[1:2]` drops the `"hm_time"` class and reverts to raw integers. Replace the code in that chunk to define `format.hm_time()`, `print.hm_time()`, and `` `[.hm_time` <- function(x, i) new_hm_time(NextMethod()) ``, then print `first_six <- hm_time(flights$dep_time[1:6])`, `first_six[1:2]`, and `s3_dispatch(first_six[1:2])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-3
+#| echo: false
+learnr2::question(
+  "Without a [ method, subsetting first_six[1:2] drops the \"hm_time\" class and reverts to raw integers. Replace the code in that chunk to define format.hm_time(), print.hm_time(), and `[.hm_time` <- function(x, i) new_hm_time(NextMethod()), then print first_six <- hm_time(flights$dep_time[1:6]), first_six[1:2], and s3_dispatch(first_six[1:2]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-3-answer
+#| echo: true
+format.hm_time <- function(x, ...) {
+  v <- unclass(x)
+  if_else(is.na(v), NA_character_, sprintf("%02d:%02d", v %/% 60L, v %% 60L))
+}
+
+print.hm_time <- function(x, ...) {
+  cat("<hm_time[", length(x), "]>\n", sep = "")
+  print(format(x), quote = FALSE)
+  invisible(x)
+}
+
+`[.hm_time` <- function(x, i) {
+  new_hm_time(NextMethod())
+}
+
+first_six <- hm_time(flights$dep_time[1:6])
+first_six[1:2]
+s3_dispatch(first_six[1:2])
+```
+
+###
+
+Calling `unclass(x)` inside `[` creates an unnecessary copy, whereas `NextMethod()` delegates directly to the method that would have run if `[.hm_time` did not exist. In `s3_dispatch()`, `=>` shows `[.hm_time` being invoked and `->` shows `NextMethod()` delegating to `[ (internal)`, returning `<hm_time[2]>` (`05:17`, `05:33`).
+
+### Exercise 4
+
+Hardcoding `new_hm_time()` inside `[.hm_time` strips any subclass attributes if someone subclasses `hm_time`. Replace the code in that chunk to upgrade `new_hm_time <- function(x = integer(), ..., class = character())` with `structure(x, ..., class = c(class, "hm_time"))`, define `new_tz_hm_time <- function(x = integer(), tzone = "America/New_York")` calling `new_hm_time(x, tzone = tzone, class = "tz_hm_time")`, register `vec_restore.hm_time()` and `vec_restore.tz_hm_time()`, and rewrite `` `[.hm_time` `` as `vec_restore(NextMethod(), x)`. Test `class()` and `attr(..., "tzone")` on `new_tz_hm_time(c(317L, 333L, 342L))[1:2]`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-4
+#| echo: false
+learnr2::question(
+  "Hardcoding new_hm_time() inside [.hm_time strips any subclass attributes if someone subclasses hm_time. Replace the code in that chunk to upgrade new_hm_time <- function(x = integer(), ..., class = character()) with structure(x, ..., class = c(class, \"hm_time\")), define new_tz_hm_time <- function(x = integer(), tzone = \"America/New_York\") calling new_hm_time(x, tzone = tzone, class = \"tz_hm_time\"), register vec_restore.hm_time() and vec_restore.tz_hm_time(), and rewrite `[.hm_time` as vec_restore(NextMethod(), x). Test class() and attr(..., \"tzone\") on new_tz_hm_time(c(317L, 333L, 342L))[1:2]. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-4-answer
+#| echo: true
+new_hm_time <- function(x = integer(), ..., class = character()) {
+  stopifnot(is.integer(x))
+  structure(x, ..., class = c(class, "hm_time"))
+}
+
+new_tz_hm_time <- function(x = integer(), tzone = "America/New_York") {
+  stopifnot(is.character(tzone), length(tzone) == 1L)
+  new_hm_time(x, tzone = tzone, class = "tz_hm_time")
+}
+
+vec_restore.hm_time <- function(x, to, ...) {
+  new_hm_time(x)
+}
+
+vec_restore.tz_hm_time <- function(x, to, ...) {
+  new_tz_hm_time(x, tzone = attr(to, "tzone"))
+}
+
+`[.hm_time` <- function(x, i) {
+  vec_restore(NextMethod(), x)
+}
+
+ny_sub <- new_tz_hm_time(c(317L, 333L, 342L))[1:2]
+class(ny_sub)
+attr(ny_sub, "tzone")
+```
+
+###
+
+To allow subclasses, a parent constructor accepts `...` and `class` while maintaining the same base type (`integer`) and a superset of attributes (`tzone`). Pairing `NextMethod()` with `vec_restore()` from **vctrs** restores both `c("tz_hm_time", "hm_time")` and `"America/New_York"` automatically when `ny_sub` is subsetted.
+
+### Exercise 5
+
+When an S3 generic receives a base object with no `class` attribute, it dispatches on an *implicit class*. Replace the code in that chunk to store `m <- matrix(1:4, nrow = 2)` and print `class(m)`, `s3_class(m)`, `s3_dispatch(mean(m))`, and `s3_dispatch(Sys.time()[1])`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-5
+#| echo: false
+learnr2::question(
+  "When an S3 generic receives a base object with no class attribute, it dispatches on an implicit class. Replace the code in that chunk to store m <- matrix(1:4, nrow = 2) and print class(m), s3_class(m), s3_dispatch(mean(m)), and s3_dispatch(Sys.time()[1]). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-5-answer
+#| echo: true
+m <- matrix(1:4, nrow = 2)
+class(m)
+s3_class(m)
+s3_dispatch(mean(m))
+s3_dispatch(Sys.time()[1])
+```
+
+###
+
+While `class(m)` returns `c("matrix", "array")`, `s3_class(m)` reveals the implicit dispatch vector `c("matrix", "integer", "numeric")` searched by `mean()` before landing on `=> mean.default`. Internal generics like `[` call C's `DispatchOrEval()` rather than `UseMethod()`, marked by `[ (internal)`, and skip method dispatch altogether unless an explicit `class` attribute is set.
+
+### Exercise 6
+
+S3 also provides four *group generics* (`Math`, `Ops`, `Summary`, and `Complex`) plus *double dispatch* on two-argument `Ops` operators. Replace the code in that chunk to run `s3_dispatch(sum(Sys.time()))`, `s3_dispatch(abs(as.difftime(-15, units = "mins")))`, `c(left = as.Date("2013-01-01") + 1L, right = 1L + as.Date("2013-01-01"))`, and `s3_dispatch(as.Date("2013-01-01") + 1L)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-6
+#| echo: false
+learnr2::question(
+  "S3 also provides four group generics (Math, Ops, Summary, and Complex) plus double dispatch on two-argument Ops operators. Replace the code in that chunk to run s3_dispatch(sum(Sys.time())), s3_dispatch(abs(as.difftime(-15, units = \"mins\"))), c(left = as.Date(\"2013-01-01\") + 1L, right = 1L + as.Date(\"2013-01-01\")), and s3_dispatch(as.Date(\"2013-01-01\") + 1L). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-6-answer
+#| echo: true
+s3_dispatch(sum(Sys.time()))
+s3_dispatch(abs(as.difftime(-15, units = "mins")))
+d <- as.Date("2013-01-01")
+c(left = d + 1L, right = 1L + d)
+s3_dispatch(d + 1L)
+```
+
+###
+
+Defining one group generic overrides behaviour for every member of that group when no specific method exists: `sum(Sys.time())` hits `=> Summary.POSIXct`, and `abs()` on a `difftime` delegates from `=> Math.difftime` to `-> abs (internal)`. Operators in `Ops` inspect both arguments via double dispatch so that `d + 1L` and `1L + d` commute cleanly to `"2013-01-02"` via `+.Date`.
+
+### Exercise 7
+
+Why did record-style `POSIXlt` need so much machinery in Exercise 2 compared to vector-style `POSIXct`, even though both inherit from `POSIXt`? Replace the code in that chunk to extract `ct_gen <- s3_methods_class("POSIXct")$generic`, `lt_gen <- s3_methods_class("POSIXlt")$generic`, and `t_gen <- s3_methods_class("POSIXt")$generic`, print their lengths in a named vector, and print `setdiff(lt_gen, ct_gen)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-7
+#| echo: false
+learnr2::question(
+  "Why did record-style POSIXlt need so much machinery in Exercise 2 compared to vector-style POSIXct, even though both inherit from POSIXt? Replace the code in that chunk to extract ct_gen <- s3_methods_class(\"POSIXct\")$generic, lt_gen <- s3_methods_class(\"POSIXlt\")$generic, and t_gen <- s3_methods_class(\"POSIXt\")$generic, print their lengths in a named vector, and print setdiff(lt_gen, ct_gen). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-7-answer
+#| echo: true
+ct_gen <- s3_methods_class("POSIXct")$generic
+lt_gen <- s3_methods_class("POSIXlt")$generic
+t_gen <- s3_methods_class("POSIXt")$generic
+
+c(POSIXct = length(ct_gen), POSIXlt = length(lt_gen), POSIXt = length(t_gen))
+setdiff(lt_gen, ct_gen)
+```
+
+###
+
+`POSIXt` acts like a shared interface providing `31` date-time methods across two different base types (`double` and `list`). Yet `POSIXlt` still requires `57` methods versus `41` for `POSIXct` because `20` extra methods (`length()`, `names()`, `is.na()`, `anyNA()`, `duplicated()`, `unique()`, `sort()`) are needed just to make an `11`-element list masquerade as an atomic vector.
+
+### Exercise 8
+
+Expand that `s3_methods_class()` audit across 12 core base and **tidyverse** classes: `c("data.frame", "vctrs_vctr", "Date", "POSIXlt", "factor", "POSIXct", "lm", "difftime", "POSIXt", "grouped_df", "tbl_df", "ordered")`. Replace the code in that chunk to compute `total = nrow(df)`, `exported = sum(df$visible)`, `hidden = sum(!df$visible)`, and `pct_hidden = round(hidden / total, 2)` for each class, sorted by `desc(total)` and printed with `print(n = 12)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-8
+#| echo: false
+learnr2::question(
+  "Expand that s3_methods_class() audit across 12 core base and tidyverse classes: c(\"data.frame\", \"vctrs_vctr\", \"Date\", \"POSIXlt\", \"factor\", \"POSIXct\", \"lm\", \"difftime\", \"POSIXt\", \"grouped_df\", \"tbl_df\", \"ordered\"). Replace the code in that chunk to compute total = nrow(df), exported = sum(df$visible), hidden = sum(!df$visible), and pct_hidden = round(hidden / total, 2) for each class, sorted by desc(total) and printed with print(n = 12). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-8-answer
+#| echo: true
+classes <- c(
+  "data.frame", "vctrs_vctr", "Date", "POSIXlt", "factor", "POSIXct",
+  "lm", "difftime", "POSIXt", "grouped_df", "tbl_df", "ordered"
+)
+
+tibble(class = classes) |>
+  mutate(
+    methods = map(class, s3_methods_class),
+    total = map_int(methods, nrow),
+    exported = map_int(methods, \(df) sum(df$visible)),
+    hidden = map_int(methods, \(df) sum(!df$visible)),
+    pct_hidden = round(hidden / total, 2)
+  ) |>
+  select(-methods) |>
+  arrange(desc(total)) |>
+  print(n = 12)
+```
+
+###
+
+You should never call an S3 method directly, and modern package design enforces that rule structurally. Older base classes export dozens of `generic.class()` functions onto the search path (`42` on `data.frame`, `37` on `Date`, `36` on `POSIXlt`), whereas `vctrs_vctr` (`73` methods), `grouped_df` (`31`), and `tbl_df` (`18`) register `100%` (`1.00`) of their methods hidden inside package namespaces.
+
+### Exercise 9
+
+Reshape `exported` and `hidden` from that 12-class summary with `pivot_longer()` and draw a horizontal stacked bar chart (`geom_col()`) with method count on the x-axis, `fct_reorder(class, total)` from **[forcats](https://forcats.tidyverse.org/)** on the y-axis, and method visibility as `fill`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-9
+#| echo: false
+learnr2::question(
+  "Reshape exported and hidden from that 12-class summary with pivot_longer() and draw a horizontal stacked bar chart (geom_col()) with method count on the x-axis, fct_reorder(class, total) from forcats on the y-axis, and method visibility as fill. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-9-answer
+#| echo: true
+#| fig-alt: "Horizontal stacked bar chart of total S3 methods across 12 base and tidyverse classes, split between exported and hidden methods. data.frame leads at 160 methods, followed by vctrs_vctr at 73 and Date at 69, while vctrs_vctr, grouped_df, and tbl_df consist entirely of hidden methods."
+classes <- c(
+  "data.frame", "vctrs_vctr", "Date", "POSIXlt", "factor", "POSIXct",
+  "lm", "difftime", "POSIXt", "grouped_df", "tbl_df", "ordered"
+)
+
+tibble(class = classes) |>
+  mutate(
+    methods = map(class, s3_methods_class),
+    total = map_int(methods, nrow),
+    exported = map_int(methods, \(df) sum(df$visible)),
+    hidden = map_int(methods, \(df) sum(!df$visible))
+  ) |>
+  select(-methods) |>
+  pivot_longer(
+    c(exported, hidden),
+    names_to = "visibility",
+    values_to = "count"
+  ) |>
+  ggplot(aes(x = count, y = fct_reorder(class, total), fill = visibility)) +
+  geom_col()
+```
+
+###
+
+Two patterns stand out immediately: subclasses at the bottom (`ordered` with `17` methods, `tbl_df` with `18`) stay tiny because S3 dispatch falls back to their superclasses (`factor` with `46`, `data.frame` with `160`). Meanwhile, the solid single-color bars of `vctrs_vctr`, `grouped_df`, and `tbl_df` mark modern namespace encapsulation.
+
+### Exercise 10
+
+Improve the plot. Relabel the two fill levels `"Exported on search path"` and `"Registered in namespace (hidden)"`, format x-axis counts with `scales::label_comma()`, and add `theme_minimal()`, a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: generics-inheritance-and-dispatch-10
+#| echo: false
+learnr2::question(
+  "Improve the plot. Relabel the two fill levels \"Exported on search path\" and \"Registered in namespace (hidden)\", format x-axis counts with scales::label_comma(), and add theme_minimal(), a Title Case title, axis and legend labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: generics-inheritance-and-dispatch-10-answer
+#| echo: true
+#| fig-alt: "Polished horizontal stacked bar chart of S3 method counts across 12 base and tidyverse classes, split between Exported on search path and Registered in namespace (hidden). Base classes export 22 to 42 methods directly, whereas vctrs_vctr (73), grouped_df (31), and tbl_df (18) hide 100% of their methods inside package namespaces."
+classes <- c(
+  "data.frame", "vctrs_vctr", "Date", "POSIXlt", "factor", "POSIXct",
+  "lm", "difftime", "POSIXt", "grouped_df", "tbl_df", "ordered"
+)
+
+tibble(class = classes) |>
+  mutate(
+    methods = map(class, s3_methods_class),
+    total = map_int(methods, nrow),
+    exported = map_int(methods, \(df) sum(df$visible)),
+    hidden = map_int(methods, \(df) sum(!df$visible))
+  ) |>
+  select(-methods) |>
+  pivot_longer(
+    c(exported, hidden),
+    names_to = "visibility",
+    values_to = "count"
+  ) |>
+  ggplot(aes(x = count, y = fct_reorder(class, total), fill = visibility)) +
+  geom_col() +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_fill_discrete(
+    breaks = c("exported", "hidden"),
+    labels = c("Exported on search path", "Registered in namespace (hidden)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "S3 Method Coverage and Visibility Across R Classes",
+    subtitle = "Inheritance keeps subclasses small (tbl_df 18 vs data.frame 160), while modern\nvctrs and tidyverse classes hide 100% of methods inside package namespaces",
+    x = "Registered S3 methods",
+    y = NULL,
+    fill = "Method visibility",
+    caption = "Source: sloop::s3_methods_class() across base, stats, vctrs, and tidyverse namespaces"
+  )
+```
+
+###
+
+Building a vector class on `vctrs_vctr` via `new_vctr()` inherits all `73` hidden methods automatically, sparing you from writing boilerplate subsetting, coercion, and comparison methods by hand. That combination of minimal S3 dispatch and rich inherited defaults explains why S3 powers both `data.frame` (`160` methods) and the modern **tidyverse**.
+
+## Summary
+
+This tutorial covered [Chapter 13: S3](https://adv-r.hadley.nz/s3.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how R's S3 object-oriented system builds classes on top of base types using attributes, constructors, validators, and helpers, and how generics, `UseMethod()`, `NextMethod()`, and **vctrs** dispatch methods across inheritance hierarchies.
+
+To build production-grade vector and record S3 classes with automatic subsetting, coercion, and double-dispatch arithmetic, read the **vctrs** vignette [S3 vectors](https://vctrs.r-lib.org/articles/s3-vector.html). For the C-level mechanics of `UseMethod()`, `NextMethod()`, and group generics, see the [Object-oriented programming section of *R Language Definition*](https://cran.r-project.org/doc/manuals/r-release/R-lang.html#Object_002doriented-programming).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/s3/blob/main/analysis.qmd
+```
+
+###
+
+When naming your own S3 classes in a package, use only letters and `_` and include the package name as a prefix so you avoid `.` ambiguity and never clash with classes from other packages.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/s3/
+```
+
+###
+
+You should only ever write an S3 method if you own the generic or the class, and every method must match the argument signature of its generic so callers can rely on a uniform interface.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "s3")
+```

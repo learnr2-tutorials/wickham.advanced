@@ -1,0 +1,1232 @@
+---
+title: "Functionals"
+subtitle: "Mapping models across airlines and months in New York City flights with purrr, and uncovering volatility drag in compounded wealth with reduce(), accumulate(), and predicate functionals."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 9
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(nycflights13)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 9: Functionals](https://adv-r.hadley.nz/functionals.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how functionals in **[purrr](https://purrr.tidyverse.org/)** and base R replace explicit loops for mapping across vectors, fitting models over multi-variable grids, reducing and accumulating sequences, and filtering columns with predicates.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `functionals`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Functionals"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named functionals. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Functionals\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+A *functional* is a function that takes a function as an input and returns a vector as output. Each functional is tailored for a specific task, so when you recognize the functional you immediately know why it is being used.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)** and **[nycflights13](https://github.com/tidyverse/nycflights13)**, with `#| message: false` so the startup messages stay out of the rendered page. Install either package if you do not have it. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse and nycflights13, with #| message: false so the startup messages stay out of the rendered page. Install either package if you do not have it. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(nycflights13)
+```
+
+###
+
+For loops have a bad rap in R because many people believe they are slow, yet the real downside of for loops is that a loop conveys that you are iterating without saying what should be done with the results. Functionals in **purrr** have a consistent interface that we will test on all 336,776 departures in **nycflights13**.
+
+## Mapping over vectors and model grids
+
+The most fundamental functional is `map()`, surrounded by 22 orthogonal variants that return typed atomic vectors, preserve data frame structure, iterate over two or more inputs in parallel, or run functions purely for their side effects. This topic applies the `map()` family to `flights` from **nycflights13**, fitting carrier- and month-specific linear models to discover why departure delays lock in arrival delays on regional hops far more tightly than on cross-country routes.
+
+### Exercise 1
+
+Start a new chunk that builds a column profile tibble of `flights` with `column = names(flights)`, `type = map_chr(flights, typeof)`, `is_num = map_lgl(flights, is.numeric)`, and `n_unique = map_int(flights, \(x) length(unique(x)))`, arranged in descending order of `n_unique`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that builds a column profile tibble of flights with column = names(flights), type = map_chr(flights, typeof), is_num = map_lgl(flights, is.numeric), and n_unique = map_int(flights, \\(x) length(unique(x))), arranged in descending order of n_unique. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-1-answer
+#| echo: true
+tibble(
+  column = names(flights),
+  type = map_chr(flights, typeof),
+  is_num = map_lgl(flights, is.numeric),
+  n_unique = map_int(flights, \(x) length(unique(x)))
+) |>
+  arrange(desc(n_unique))
+```
+
+###
+
+In **purrr**, suffixes like `_chr()`, `_lgl()`, and `_int()` name the type of atomic vector returned, while any vector or list can serve as the input. Because data frames are lists of equal-length column vectors, mapping over `flights` summarizes all 19 columns at once, led by `time_hour` with 6,936 unique hourly timestamps and `tailnum` with 4,044 distinct aircraft.
+
+### Exercise 2
+
+Replace the code in that chunk to see how atomic `map_*()` variants enforce length-1 outputs. Call `tryCatch(map_dbl(flights[c("dep_delay", "arr_delay")], range, na.rm = TRUE), error = conditionMessage)` and then call `map(flights[c("dep_delay", "arr_delay")], range, na.rm = TRUE)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to see how atomic map_*() variants enforce length-1 outputs. Call tryCatch(map_dbl(flights[c(\"dep_delay\", \"arr_delay\")], range, na.rm = TRUE), error = conditionMessage) and then call map(flights[c(\"dep_delay\", \"arr_delay\")], range, na.rm = TRUE). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-2-answer
+#| echo: true
+tryCatch(
+  map_dbl(flights[c("dep_delay", "arr_delay")], range, na.rm = TRUE),
+  error = conditionMessage
+)
+
+map(flights[c("dep_delay", "arr_delay")], range, na.rm = TRUE)
+```
+
+###
+
+All map functions return an output vector the same length as the input, so `map_dbl()` errors immediately when `range()` returns two numbers instead of one. Switching back to `map()` stores any output in a list so you can inspect it, revealing that departure delays span `-43` to `1,301` minutes and arrival delays span `-86` to `1,272` minutes.
+
+### Exercise 3
+
+Replace the code in that chunk to pass constant arguments with `...` and then vary a second argument with an anonymous function. First compute rounded means of `flights[c("dep_delay", "arr_delay", "air_time")]` via `round(map_dbl(..., mean, na.rm = TRUE), 2)`. Next store `arr <- flights$arr_delay[!is.na(flights$arr_delay)]` and `trims <- c(0, 0.05, 0.1, 0.2, 0.5)`, and return a tibble with `trim = trims` and `trimmed_mean = round(map_dbl(trims, \(trim) mean(arr, trim = trim)), 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to pass constant arguments with ... and then vary a second argument with an anonymous function. First compute rounded means of flights[c(\"dep_delay\", \"arr_delay\", \"air_time\")] via round(map_dbl(..., mean, na.rm = TRUE), 2). Next store arr <- flights$arr_delay[!is.na(flights$arr_delay)] and trims <- c(0, 0.05, 0.1, 0.2, 0.5), and return a tibble with trim = trims and trimmed_mean = round(map_dbl(trims, \\(trim) mean(arr, trim = trim)), 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-3-answer
+#| echo: true
+round(map_dbl(flights[c("dep_delay", "arr_delay", "air_time")], mean, na.rm = TRUE), 2)
+
+arr <- flights$arr_delay[!is.na(flights$arr_delay)]
+trims <- c(0, 0.05, 0.1, 0.2, 0.5)
+
+tibble(
+  trim = trims,
+  trimmed_mean = round(map_dbl(trims, \(trim) mean(arr, trim = trim)), 2)
+)
+```
+
+###
+
+Because `map_dbl()` is vectorized only over its first argument, writing `\(trim) mean(arr, trim = trim)` is the clearest way to hold the data vector constant while varying `trim`. Untrimmed arrival delay averages `+6.90` minutes, yet trimming 10% from each tail flips the average to `-1.03` minutes and the median (`trim = 0.5`) reaches `-5.00` minutes because typical flights arrive early while rare severe delays pull the mean up.
+
+### Exercise 4
+
+Replace the code in that chunk to fit `lm(arr_delay ~ dep_delay, data = df)` to every airline in **purrr** style. Filter `flights` to non-missing `dep_delay` and `arr_delay` (`fl_clean`), split by `carrier` into `by_carrier`, fit models with `map()`, and extract `n = map_int(by_carrier, nrow)`, `intercept = round(map_dbl(map(models, coef), 1), 2)`, `slope = round(map_dbl(map(models, coef), 2), 3)`, and `r_sq = round(map_dbl(map(models, summary), "r.squared"), 3)` in a tibble. Join `airlines` with `left_join()` from **[dplyr](https://dplyr.tidyverse.org/)**, sort by descending `r_sq`, and print all 16 rows with `print(n = 16)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to fit lm(arr_delay ~ dep_delay, data = df) to every airline in purrr style. Filter flights to non-missing dep_delay and arr_delay (fl_clean), split by carrier into by_carrier, fit models with map(), and extract n = map_int(by_carrier, nrow), intercept = round(map_dbl(map(models, coef), 1), 2), slope = round(map_dbl(map(models, coef), 2), 3), and r_sq = round(map_dbl(map(models, summary), \"r.squared\"), 3) in a tibble. Join airlines with left_join() from dplyr, sort by descending r_sq, and print all 16 rows with print(n = 16). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-4-answer
+#| echo: true
+fl_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+by_carrier <- split(fl_clean, fl_clean$carrier)
+models <- map(by_carrier, \(df) lm(arr_delay ~ dep_delay, data = df))
+
+tibble(
+  carrier = names(models),
+  n = map_int(by_carrier, nrow),
+  intercept = round(map_dbl(map(models, coef), 1), 2),
+  slope = round(map_dbl(map(models, coef), 2), 3),
+  r_sq = round(map_dbl(map(models, summary), "r.squared"), 3)
+) |>
+  left_join(airlines, by = "carrier") |>
+  arrange(desc(r_sq)) |>
+  print(n = 16)
+```
+
+###
+
+Each `map()` call encapsulates one simple step, and `pluck()` shortcuts let integer `2` extract the second coefficient and string `"r.squared"` pull $R^2$ out of each model summary. Every carrier's slope sits close to `1.0` (`0.965` to `1.080`), yet $R^2$ ranges from `0.701` on Alaska Airlines (`AS`) and `0.784` on United (`UA`) up to `0.908` on ExpressJet (`EV`) and `0.925` on SkyWest (`OO`).
+
+### Exercise 5
+
+Replace the code in that chunk to test `modify()`, which preserves the input's data frame type, and `imap_chr()`, which supplies both each element and its name. First convert the first four rows of `flights |> select(dep_delay, arr_delay, air_time)` from minutes to hours using `modify(\(x) round(x / 60, 2))`. Next subset the four largest carriers (`EV`, `B6`, `DL`, `UA`, each with over 47,000 completed flights) from `by_carrier` and format `"<code>: <n> flights, mean <dist> mi"` with `imap_chr()` and `scales::comma()` from **[scales](https://scales.r-lib.org/)**. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test modify(), which preserves the input's data frame type, and imap_chr(), which supplies both each element and its name. First convert the first four rows of flights |> select(dep_delay, arr_delay, air_time) from minutes to hours using modify(\\(x) round(x / 60, 2)). Next subset the four largest carriers (EV, B6, DL, UA, each with over 47,000 completed flights) from by_carrier and format \"<code>: <n> flights, mean <dist> mi\" with imap_chr() and scales::comma() from scales. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-5-answer
+#| echo: true
+flights |>
+  select(dep_delay, arr_delay, air_time) |>
+  slice_head(n = 4) |>
+  modify(\(x) round(x / 60, 2))
+
+fl_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+top4 <- split(fl_clean, fl_clean$carrier)[c("EV", "B6", "DL", "UA")]
+
+imap_chr(
+  top4,
+  \(df, code) paste0(
+    code, ": ", scales::comma(nrow(df)),
+    " flights, mean ", round(mean(df$distance)), " mi"
+  )
+)
+```
+
+###
+
+Unlike `map()`, which always returns a bare list, `modify()` returns a modified copy of the same type as its input, keeping the four-row tibble intact. On a named list, `imap(x, f)` is equivalent to `map2(x, names(x), f)`, revealing that average flight distance nearly triples across the four busiest airlines from `563` miles on regional ExpressJet (`EV`) to `1,531` miles on mainline United (`UA`).
+
+### Exercise 6
+
+Replace the code in that chunk to compare unweighted and distance-weighted mean arrival delays across `top4` (`EV`, `B6`, `DL`, `UA`) using `map2_dbl()`. Build a tibble with `carrier = names(top4)`, `unweighted = round(map_dbl(top4, \(df) mean(df$arr_delay)), 2)`, `dist_weighted = round(map2_dbl(map(top4, "arr_delay"), map(top4, "distance"), weighted.mean), 2)`, and `diff = round(dist_weighted - unweighted, 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to compare unweighted and distance-weighted mean arrival delays across top4 (EV, B6, DL, UA) using map2_dbl(). Build a tibble with carrier = names(top4), unweighted = round(map_dbl(top4, \\(df) mean(df$arr_delay)), 2), dist_weighted = round(map2_dbl(map(top4, \"arr_delay\"), map(top4, \"distance\"), weighted.mean), 2), and diff = round(dist_weighted - unweighted, 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-6-answer
+#| echo: true
+fl_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+top4 <- split(fl_clean, fl_clean$carrier)[c("EV", "B6", "DL", "UA")]
+
+tibble(
+  carrier = names(top4),
+  unweighted = round(map_dbl(top4, \(df) mean(df$arr_delay)), 2),
+  dist_weighted = round(map2_dbl(
+    map(top4, "arr_delay"),
+    map(top4, "distance"),
+    weighted.mean
+  ), 2),
+  diff = round(dist_weighted - unweighted, 2)
+)
+```
+
+###
+
+Passing a list of weight vectors through `...` in `map_dbl()` fails because extra arguments after `.f` are not decomposed, whereas `map2_dbl()` iterates over delays and distances in parallel. Weighting by distance cuts Delta's mean arrival delay by `1.56` minutes (from `1.64` to `0.08`) and JetBlue's by `0.92` minutes because longer flights carry wider schedule buffers to absorb departure delays.
+
+### Exercise 7
+
+Replace the code in that chunk to test `walk2()`, which calls a two-argument function for its side effect and discards return values. Summarize monthly mean departure and arrival delays for each carrier in `top4`, build file paths inside a fresh `temp_dir <- tempfile()` directory (`dir.create(temp_dir)`), write all four CSVs with `walk2(..., write_csv)` from **[readr](https://readr.tidyverse.org/)**, and list the created files with `sort(dir(temp_dir))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test walk2(), which calls a two-argument function for its side effect and discards return values. Summarize monthly mean departure and arrival delays for each carrier in top4, build file paths inside a fresh temp_dir <- tempfile() directory (dir.create(temp_dir)), write all four CSVs with walk2(..., write_csv) from readr, and list the created files with sort(dir(temp_dir)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-7-answer
+#| echo: true
+fl_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+top4 <- split(fl_clean, fl_clean$carrier)[c("EV", "B6", "DL", "UA")]
+
+monthly_tables <- map(
+  top4,
+  \(df) summarize(df, mean_dep = mean(dep_delay), mean_arr = mean(arr_delay), .by = month)
+)
+
+temp_dir <- tempfile()
+dir.create(temp_dir)
+paths <- file.path(temp_dir, paste0("delays-", names(monthly_tables), ".csv"))
+
+walk2(monthly_tables, paths, write_csv)
+sort(dir(temp_dir))
+```
+
+###
+
+Functions like `write_csv()` and `ggsave()` are called for their side effects rather than their return values, so `walk2()` pairs each object with its destination path and returns the first input invisibly instead of printing a list of `NULL`s or data frames. All four carrier CSV files appear cleanly in `temp_dir`.
+
+### Exercise 8
+
+Replace the code in that chunk to fit `48` linear models (`arr_delay ~ dep_delay`) across every combination of the four busiest carriers (`EV`, `B6`, `DL`, `UA`) and all 12 months (`1:12`) using `pmap()`. Build `grid_cm <- expand_grid(c_code = c("EV", "B6", "DL", "UA"), m_num = 1:12)` from **[tidyr](https://tidyr.tidyverse.org/)**, call `pmap(grid_cm, \(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num)))`, and return a tibble with `carrier = c_code`, `month = m_num`, `slope`, and `r_sq` rounded to 3 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to fit 48 linear models (arr_delay ~ dep_delay) across every combination of the four busiest carriers (EV, B6, DL, UA) and all 12 months (1:12) using pmap(). Build grid_cm <- expand_grid(c_code = c(\"EV\", \"B6\", \"DL\", \"UA\"), m_num = 1:12) from tidyr, call pmap(grid_cm, \\(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num))), and return a tibble with carrier = c_code, month = m_num, slope, and r_sq rounded to 3 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-8-answer
+#| echo: true
+fl_top4 <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay), carrier %in% c("EV", "B6", "DL", "UA"))
+
+grid_cm <- expand_grid(c_code = c("EV", "B6", "DL", "UA"), m_num = 1:12)
+cm_models <- pmap(
+  grid_cm,
+  \(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num))
+)
+
+tibble(
+  carrier = grid_cm$c_code,
+  month = grid_cm$m_num,
+  slope = round(map_dbl(map(cm_models, coef), 2), 3),
+  r_sq = round(map_dbl(map(cm_models, summary), "r.squared"), 3)
+)
+```
+
+###
+
+Instead of defining `map3()` or `map4()`, **purrr** provides `pmap()`, which takes a list or data frame of equal-length vectors and matches its column names directly to the function's formal arguments. Naming the grid columns `c_code` and `m_num` avoids colliding with the `carrier` and `month` columns inside `filter()` while fitting all 48 models in one pass.
+
+### Exercise 9
+
+Replace the code in that chunk to summarize those 48 carrier-by-month models by `carrier`, reporting `min_slope`, `max_slope`, `min_r2`, `mean_r2`, and `max_r2` (all rounded to 3 decimal places), joined with `airlines` and arranged by descending `mean_r2`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to summarize those 48 carrier-by-month models by carrier, reporting min_slope, max_slope, min_r2, mean_r2, and max_r2 (all rounded to 3 decimal places), joined with airlines and arranged by descending mean_r2. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-9-answer
+#| echo: true
+fl_top4 <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay), carrier %in% c("EV", "B6", "DL", "UA"))
+
+grid_cm <- expand_grid(c_code = c("EV", "B6", "DL", "UA"), m_num = 1:12)
+cm_models <- pmap(
+  grid_cm,
+  \(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num))
+)
+
+tibble(
+  carrier = grid_cm$c_code,
+  month = grid_cm$m_num,
+  slope = map_dbl(map(cm_models, coef), 2),
+  r_sq = map_dbl(map(cm_models, summary), "r.squared")
+) |>
+  summarize(
+    min_slope = round(min(slope), 3),
+    max_slope = round(max(slope), 3),
+    min_r2 = round(min(r_sq), 3),
+    mean_r2 = round(mean(r_sq), 3),
+    max_r2 = round(max(r_sq), 3),
+    .by = carrier
+  ) |>
+  left_join(airlines, by = "carrier") |>
+  arrange(desc(mean_r2))
+```
+
+###
+
+Every carrier's monthly slope stays tightly anchored near `1.0` (`0.954` to `1.057`), meaning an extra minute at the gate costs roughly one minute at arrival in every season. Yet average monthly $R^2$ steps down cleanly with route length: `0.904` on short-haul ExpressJet (`EV`), `0.824` on JetBlue (`B6`), `0.802` on Delta (`DL`), and `0.771` on long-haul United (`UA`).
+
+### Exercise 10
+
+Replace the code in that chunk to plot unrounded monthly `r_sq` against `month` across all 48 `(carrier, month)` models as colored lines with **[ggplot2](https://ggplot2.tidyverse.org/)**. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to plot unrounded monthly r_sq against month across all 48 (carrier, month) models as colored lines with ggplot2. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-10-answer
+#| echo: true
+#| fig-alt: "Line chart of monthly R-squared from month 1 to month 12 for four carriers, B6, DL, EV, and UA. The EV line sits well above the other three in every single month between 0.86 and 0.94, while B6, DL, and UA sit lower between 0.68 and 0.87, with UA dipping below 0.69 in month 2."
+fl_top4 <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay), carrier %in% c("EV", "B6", "DL", "UA"))
+
+grid_cm <- expand_grid(c_code = c("EV", "B6", "DL", "UA"), m_num = 1:12)
+cm_models <- pmap(
+  grid_cm,
+  \(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num))
+)
+
+tibble(
+  carrier = grid_cm$c_code,
+  month = grid_cm$m_num,
+  r_sq = map_dbl(map(cm_models, summary), "r.squared")
+) |>
+  ggplot(aes(x = month, y = r_sq, color = carrier)) +
+  geom_line()
+```
+
+###
+
+ExpressJet (`EV`) sits above all three mainline carriers in all 12 months without a single crossover, peaking at `0.939` in March while United (`UA`) dips to `0.684` in February when winter jet-stream winds add wide variance to cross-country flight times. Raw carrier codes and decimal proportions on the y-axis still force the reader to decode what each line represents.
+
+### Exercise 11
+
+Improve the plot. Add points on each month with `geom_point()`, label the x-axis with `month.abb`, format the y-axis as percentages with `scales::label_percent(accuracy = 1)` from **scales**, order and label the legend from shortest to longest average route (`"ExpressJet (563 mi)"`, `"JetBlue (1,070 mi)"`, `"Delta (1,238 mi)"`, `"United (1,531 mi)"`), and add a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption stating `n`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points on each month with geom_point(), label the x-axis with month.abb, format the y-axis as percentages with scales::label_percent(accuracy = 1) from scales, order and label the legend from shortest to longest average route (\"ExpressJet (563 mi)\", \"JetBlue (1,070 mi)\", \"Delta (1,238 mi)\", \"United (1,531 mi)\"), and add a minimal theme, a title, axis and legend labels, a takeaway subtitle, and a source caption stating n. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-11-answer
+#| echo: true
+#| fig-alt: "Line and point chart from Jan to Dec showing the share of arrival delay variance explained by departure delay across the four largest NYC carriers. ExpressJet (563 mi) leads all 12 months at 86% to 94%, followed by JetBlue (1,070 mi), Delta (1,238 mi), and United (1,531 mi), which drops to 68% in Feb."
+fl_top4 <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay), carrier %in% c("EV", "B6", "DL", "UA"))
+
+grid_cm <- expand_grid(c_code = c("EV", "B6", "DL", "UA"), m_num = 1:12)
+cm_models <- pmap(
+  grid_cm,
+  \(c_code, m_num) lm(arr_delay ~ dep_delay, data = filter(fl_top4, carrier == c_code, month == m_num))
+)
+
+tibble(
+  carrier = factor(grid_cm$c_code, levels = c("EV", "B6", "DL", "UA")),
+  month = grid_cm$m_num,
+  r_sq = map_dbl(map(cm_models, summary), "r.squared")
+) |>
+  ggplot(aes(x = month, y = r_sq, color = carrier)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:12, labels = month.abb) +
+  scale_y_continuous(labels = scales::label_percent(accuracy = 1)) +
+  scale_color_discrete(
+    labels = c(
+      EV = "ExpressJet (563 mi)",
+      B6 = "JetBlue (1,070 mi)",
+      DL = "Delta (1,238 mi)",
+      UA = "United (1,531 mi)"
+    )
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Arrival Delay Variance Explained by Departure Delay in NYC",
+    subtitle = "Departure delay explains 86% to 94% of arrival delay on regional ExpressJet hops,\nversus 68% to 84% on long-haul United routes where winds and padding shift air time",
+    x = "Month",
+    y = "Variance explained (R-squared)",
+    color = "Carrier (mean route)",
+    caption = "Source: nycflights13 package (210,597 completed flights on top 4 carriers, 2013)"
+  )
+```
+
+###
+
+Ordering the legend by average route distance aligns top-to-bottom legend entries with the lines on the page. Across all four airlines, autumn wind shifts in October and November pull $R^2$ to seasonal lows (`73%` on Delta and United, `75%` on JetBlue, and `86%` on ExpressJet) even as slopes remain right at `1.0`.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Map carrier and monthly delay models in flights
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: mapping-over-vectors-and-model-grids-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Map carrier and monthly delay models in flights In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+4d91a2e (HEAD -> main, origin/main) Map carrier and monthly delay models in flights
+9c12b4a Create analysis.qmd
+2f61b4c Initial commit
+```
+
+###
+
+Moving from for loops to base apply functions to **purrr** breaks one monolithic loop into several smaller, composable passes over a list. Committing after finishing your first visual analysis records a clean checkpoint before starting a new question.
+
+## Reducing, predicates, and base functionals
+
+Beyond `map()`, Chapter 9 introduces `reduce()` and `accumulate()` for pairwise folding, predicate functionals (`some()`, `every()`, `none()`, `keep()`, `discard()`, `modify_if()`), and base R functionals (`vapply()`, `apply()`, `optimise()`). This topic tests each family on `flights` before combining `accumulate()`, `some()`, and `vapply()` in a 30-year compounding simulation that uncovers why high return volatility crushes median wealth without changing mean wealth.
+
+### Exercise 1
+
+Start a new chunk that splits `flights$dest` by `flights$month` and keeps unique codes per month (`dest_by_month <- split(flights$dest, flights$month) |> map(unique)`). Use `reduce()` with `union` and `intersect` to return a one-row tibble of `ever_served`, `all_12_months`, and `seasonal_only` counts, followed by `sort(setdiff(reduce(dest_by_month, union), reduce(dest_by_month, intersect)))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that splits flights$dest by flights$month and keeps unique codes per month (dest_by_month <- split(flights$dest, flights$month) |> map(unique)). Use reduce() with union and intersect to return a one-row tibble of ever_served, all_12_months, and seasonal_only counts, followed by sort(setdiff(reduce(dest_by_month, union), reduce(dest_by_month, intersect))). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-1-answer
+#| echo: true
+dest_by_month <- split(flights$dest, flights$month) |>
+  map(unique)
+
+all_dests <- reduce(dest_by_month, union)
+core_dests <- reduce(dest_by_month, intersect)
+
+tibble(
+  ever_served = length(all_dests),
+  all_12_months = length(core_dests),
+  seasonal_only = length(setdiff(all_dests, core_dests))
+)
+
+sort(setdiff(all_dests, core_dests))
+```
+
+###
+
+`reduce()` generalizes any binary function to a list of length $n$ by calling it on a pair of values at a time, so `reduce(1:4, f)` computes `f(f(f(1, 2), 3), 4)`. Out of `105` airports reached in 2013, `84` are served in all 12 months while `21` appear only seasonally or irregularly, including summer islands (`ACK`, `MVY`), ski towns (`HDN`, `JAC`, `MTJ`), and even `LGA` from a single diverted Newark flight.
+
+### Exercise 2
+
+Replace the code in that chunk to track how those destination sets evolve month by month using `accumulate()`. Build a 12-row tibble with `month = 1:12`, `this_month = map_int(dest_by_month, length)`, `running_intersect = map_int(accumulate(dest_by_month, intersect), length)`, and `running_union = map_int(accumulate(dest_by_month, union), length)`, printed with `print(n = 12)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-2
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to track how those destination sets evolve month by month using accumulate(). Build a 12-row tibble with month = 1:12, this_month = map_int(dest_by_month, length), running_intersect = map_int(accumulate(dest_by_month, intersect), length), and running_union = map_int(accumulate(dest_by_month, union), length), printed with print(n = 12). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-2-answer
+#| echo: true
+dest_by_month <- split(flights$dest, flights$month) |>
+  map(unique)
+
+tibble(
+  month = 1:12,
+  this_month = map_int(dest_by_month, length),
+  running_intersect = map_int(accumulate(dest_by_month, intersect), length),
+  running_union = map_int(accumulate(dest_by_month, union), length)
+) |>
+  print(n = 12)
+```
+
+###
+
+Instead of returning only the final value, `accumulate()` returns all intermediate results along the sequence, just as `accumulate(x, \`+\`)` computes a cumulative sum. Here `running_intersect` drops from `94` airports in January to `88` in April and `84` by July as winter routes pause, while `running_union` climbs to `100` in June and reaches all `105` airports in November.
+
+### Exercise 3
+
+Replace the code in that chunk to join a list of three carrier tables (`airlines`, flight counts per `carrier`, and distinct destination counts per `carrier`) with `reduce(..., left_join, by = "carrier") |> slice_max(n_flights, n = 5)`, and then compare `tryCatch(reduce(integer(), \`+\`), error = conditionMessage)` against `reduce(integer(), \`+\`, .init = 0)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-3
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to join a list of three carrier tables (airlines, flight counts per carrier, and distinct destination counts per carrier) with reduce(..., left_join, by = \"carrier\") |> slice_max(n_flights, n = 5), and then compare tryCatch(reduce(integer(), `+`), error = conditionMessage) against reduce(integer(), `+`, .init = 0). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-3-answer
+#| echo: true
+carrier_tables <- list(
+  airlines,
+  count(flights, carrier, name = "n_flights"),
+  summarize(flights, n_dest = n_distinct(dest), .by = carrier)
+)
+
+reduce(carrier_tables, left_join, by = "carrier") |>
+  slice_max(n_flights, n = 5)
+
+tryCatch(reduce(integer(), `+`), error = conditionMessage)
+reduce(integer(), `+`, .init = 0)
+```
+
+###
+
+Passing `by = "carrier"` through `reduce()` merges all three carrier tables cleanly, showing that ExpressJet (`EV`) reaches `61` destinations while United (`UA`) flies `58,665` scheduled departures. When calling `reduce()` inside a function, always supply `.init` (such as the additive identity `0`) so zero-length inputs return a valid type-checked value instead of throwing an error.
+
+### Exercise 4
+
+Replace the code in that chunk to audit `flights` with predicate functionals from **purrr**: return a one-row tibble with `all_numeric = every(flights, is.numeric)`, `any_character = some(flights, is.character)`, `no_factors = none(flights, is.factor)`, `first_chr_col = detect_index(flights, is.character)`, `n_numeric = ncol(keep(flights, is.numeric))`, and `n_other = ncol(discard(flights, is.numeric))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-4
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to audit flights with predicate functionals from purrr: return a one-row tibble with all_numeric = every(flights, is.numeric), any_character = some(flights, is.character), no_factors = none(flights, is.factor), first_chr_col = detect_index(flights, is.character), n_numeric = ncol(keep(flights, is.numeric)), and n_other = ncol(discard(flights, is.numeric)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-4-answer
+#| echo: true
+tibble(
+  all_numeric = every(flights, is.numeric),
+  any_character = some(flights, is.character),
+  no_factors = none(flights, is.factor),
+  first_chr_col = detect_index(flights, is.character),
+  n_numeric = ncol(keep(flights, is.numeric)),
+  n_other = ncol(discard(flights, is.numeric))
+)
+```
+
+###
+
+A *predicate* returns a single `TRUE` or `FALSE`, and `some()`, `every()`, and `none()` terminate early on the first element that settles the result rather than scanning every column. In `flights`, none of the 19 columns is a factor, the first character column sits at index `10` (`carrier`), and `keep()` and `discard()` split the table into `14` numeric columns and `5` non-numeric columns (`4` character plus `POSIXct` `time_hour`).
+
+### Exercise 5
+
+Replace the code in that chunk to find every column of `flights` with missing values using `names(keep(flights, anyNA))`, and then apply `scale01 <- function(x) { rng <- range(x, na.rm = TRUE); (x - rng[1]) / (rng[2] - rng[1]) }` selectively to numeric columns of `flights |> select(carrier, dest, dep_delay, arr_delay, distance) |> slice_head(n = 5)` using `modify_if(is.numeric, \(x) round(scale01(x), 3))`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-5
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to find every column of flights with missing values using names(keep(flights, anyNA)), and then apply scale01 <- function(x) { rng <- range(x, na.rm = TRUE); (x - rng[1]) / (rng[2] - rng[1]) } selectively to numeric columns of flights |> select(carrier, dest, dep_delay, arr_delay, distance) |> slice_head(n = 5) using modify_if(is.numeric, \\(x) round(scale01(x), 3)). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-5-answer
+#| echo: true
+names(keep(flights, anyNA))
+
+scale01 <- function(x) {
+  rng <- range(x, na.rm = TRUE)
+  (x - rng[1]) / (rng[2] - rng[1])
+}
+
+flights |>
+  select(carrier, dest, dep_delay, arr_delay, distance) |>
+  slice_head(n = 5) |>
+  modify_if(is.numeric, \(x) round(scale01(x), 3))
+```
+
+###
+
+`is.na()` is not a predicate because it returns a logical vector as long as its input, whereas `anyNA()` returns a single `TRUE` or `FALSE` and isolates all `6` incomplete columns of `flights`. Pairing `modify_if()` with `is.numeric` rescales the three numeric columns onto `[0, 1]` while leaving `carrier` and `dest` untouched.
+
+### Exercise 6
+
+Replace the code in that chunk to test why `sapply()` causes silent type bugs whereas `vapply()` is type-safe. Define `origins_sapply <- function(dests) sapply(dests, \(d) sort(unique(flights$origin[flights$dest == d])))` and build a tibble showing `paste(class(origins_sapply(x)), collapse = "/")` across four inputs: `c("ORD", "SFO", "LEX")`, `c("SFO", "LAX", "LAS")`, `c("ACK", "LEX")`, and `character()`. Then write `origins_vapply()` using `vapply(..., FUN.VALUE = character(1))` with `paste(..., collapse = "/")` and test it on `c("ORD", "SFO", "LEX")` and `character()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-6
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test why sapply() causes silent type bugs whereas vapply() is type-safe. Define origins_sapply <- function(dests) sapply(dests, \\(d) sort(unique(flights$origin[flights$dest == d]))) and build a tibble showing paste(class(origins_sapply(x)), collapse = \"/\") across four inputs: c(\"ORD\", \"SFO\", \"LEX\"), c(\"SFO\", \"LAX\", \"LAS\"), c(\"ACK\", \"LEX\"), and character(). Then write origins_vapply() using vapply(..., FUN.VALUE = character(1)) with paste(..., collapse = \"/\") and test it on c(\"ORD\", \"SFO\", \"LEX\") and character(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-6-answer
+#| echo: true
+origins_sapply <- function(dests) {
+  sapply(dests, \(d) sort(unique(flights$origin[flights$dest == d])))
+}
+
+tibble(
+  query = c("ORD, SFO, LEX", "SFO, LAX, LAS", "ACK, LEX", "character()"),
+  return_class = c(
+    paste(class(origins_sapply(c("ORD", "SFO", "LEX"))), collapse = "/"),
+    paste(class(origins_sapply(c("SFO", "LAX", "LAS"))), collapse = "/"),
+    paste(class(origins_sapply(c("ACK", "LEX"))), collapse = "/"),
+    paste(class(origins_sapply(character())), collapse = "/")
+  )
+)
+
+origins_vapply <- function(dests) {
+  vapply(
+    dests,
+    \(d) paste(sort(unique(flights$origin[flights$dest == d])), collapse = "/"),
+    FUN.VALUE = character(1)
+  )
+}
+
+origins_vapply(c("ORD", "SFO", "LEX"))
+class(origins_vapply(character()))
+```
+
+###
+
+`sapply()` tries to simplify its result automatically, so the exact same function returns a `list` when origin counts vary, a `matrix/array` when every destination has two origins, a `character` vector when each has one, and a `list` again on `character()`. Supplying `FUN.VALUE = character(1)` to `vapply()` locks the output to a character vector for every input, including `character()`.
+
+### Exercise 7
+
+Replace the code in that chunk to test two base R functionals without **purrr** equivalents: `apply()` on matrices and `optimise()` on mathematical loss functions. Build a 4-by-4 matrix `q_mat` of mean arrival delays for `EV`, `B6`, `DL`, and `UA` across quarters `Q1` to `Q4` using `column_to_rownames("carrier")` from **[tibble](https://tibble.tidyverse.org/)** and `as.matrix()`, then compute row means (`MARGIN = 1`) and column means (`MARGIN = 2`) rounded to 2 digits. Finally run `optimise()` over `c(-20, 20)` on non-missing `arr <- flights$arr_delay[!is.na(flights$arr_delay)]` to find the constant `c` minimizing `mean(abs(arr - c))` versus `mean((arr - c)^2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-7
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test two base R functionals without purrr equivalents: apply() on matrices and optimise() on mathematical loss functions. Build a 4-by-4 matrix q_mat of mean arrival delays for EV, B6, DL, and UA across quarters Q1 to Q4 using column_to_rownames(\"carrier\") from tibble and as.matrix(), then compute row means (MARGIN = 1) and column means (MARGIN = 2) rounded to 2 digits. Finally run optimise() over c(-20, 20) on non-missing arr <- flights$arr_delay[!is.na(flights$arr_delay)] to find the constant c minimizing mean(abs(arr - c)) versus mean((arr - c)^2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-7-answer
+#| echo: true
+q_mat <- flights |>
+  filter(!is.na(arr_delay), carrier %in% c("EV", "B6", "DL", "UA")) |>
+  mutate(quarter = paste0("Q", ceiling(month / 3))) |>
+  summarize(mean_arr = mean(arr_delay), .by = c(carrier, quarter)) |>
+  arrange(carrier, quarter) |>
+  pivot_wider(names_from = quarter, values_from = mean_arr) |>
+  column_to_rownames("carrier") |>
+  as.matrix()
+
+round(apply(q_mat, 1, mean), 2)
+round(apply(q_mat, 2, mean), 2)
+
+arr <- flights$arr_delay[!is.na(flights$arr_delay)]
+
+tibble(
+  loss = c("Mean absolute error", "Mean squared error"),
+  minimizer = round(c(
+    optimise(\(c) mean(abs(arr - c)), c(-20, 20))$minimum,
+    optimise(\(c) mean((arr - c)^2), c(-20, 20))$minimum
+  ), 2)
+)
+```
+
+###
+
+`apply()` collapses two-dimensional matrices over rows (`MARGIN = 1`) or columns (`MARGIN = 2`), showing spring thunderstorm quarter `Q2` as the worst delay season (`10.51` minutes across the four carriers). Mathematical functionals like `optimise()` iterate internally to minimize a function, recovering the exact median (`-5.00` minutes) under absolute loss and the exact mean (`6.90` minutes) under squared loss.
+
+### Exercise 8
+
+Replace the code in that chunk to model 30 years of compounded investment wealth starting from `10,000` dollars using `accumulate()`. Set `set.seed(1)`, simulate `r_one <- rnorm(30, mean = 0.08, sd = 0.35)`, and build a tibble for `year = 0:30` comparing a steady 8% return (`accumulate(rep(0.08, 30), \(w, r) w * (1 + r), .init = 10000)`) against `r_one` (`accumulate(r_one, \(w, r) w * (1 + r), .init = 10000)`), rounded to whole dollars and filtered to `year %in% c(0, 10, 20, 30)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-8
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to model 30 years of compounded investment wealth starting from 10,000 dollars using accumulate(). Set set.seed(1), simulate r_one <- rnorm(30, mean = 0.08, sd = 0.35), and build a tibble for year = 0:30 comparing a steady 8% return (accumulate(rep(0.08, 30), \\(w, r) w * (1 + r), .init = 10000)) against r_one (accumulate(r_one, \\(w, r) w * (1 + r), .init = 10000)), rounded to whole dollars and filtered to year %in% c(0, 10, 20, 30). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-8-answer
+#| echo: true
+set.seed(1)
+r_one <- rnorm(30, mean = 0.08, sd = 0.35)
+
+tibble(
+  year = 0:30,
+  steady_8pct = round(accumulate(rep(0.08, 30), \(w, r) w * (1 + r), .init = 10000)),
+  noisy_35pct = round(accumulate(r_one, \(w, r) w * (1 + r), .init = 10000))
+) |>
+  filter(year %in% c(0, 10, 20, 30))
+```
+
+###
+
+Supplying `.init = 10000` prepends year `0` to the output vector of length `31` and feeds each year's ending wealth directly into the next `(1 + r)` multiplication. A steady 8% annual return compounds `\$10,000` into `\$100,627` by year 30, whereas this noisy path with the same 8% expected return leads at year 20 (`\$54,153`) before drawdowns drag it back to `\$38,907`.
+
+### Exercise 9
+
+Replace the code in that chunk to test whether that shortfall is bad luck or systematic volatility drag. Set `set.seed(1)`, build `expand_grid(sigma = c(0.10, 0.35), sim = 1:500)`, simulate a 30-year `accumulate()` wealth path (`mean = 0.08`, `sd = s`, `.init = 10000`) for each row with `map()`, extract year-30 wealth using `vapply(path, \(w) w[[31]], FUN.VALUE = double(1))`, and flag paths that ever fell below `5,000` dollars using `map_lgl(path, \(w) some(w, \(v) v < 5000))`. Summarize `mean_final`, `median_final` (rounded to whole dollars), `pct_below_10k`, and `pct_ever_halved` (rounded to 1 decimal place) by `sigma`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-9
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to test whether that shortfall is bad luck or systematic volatility drag. Set set.seed(1), build expand_grid(sigma = c(0.10, 0.35), sim = 1:500), simulate a 30-year accumulate() wealth path (mean = 0.08, sd = s, .init = 10000) for each row with map(), extract year-30 wealth using vapply(path, \\(w) w[[31]], FUN.VALUE = double(1)), and flag paths that ever fell below 5,000 dollars using map_lgl(path, \\(w) some(w, \\(v) v < 5000)). Summarize mean_final, median_final (rounded to whole dollars), pct_below_10k, and pct_ever_halved (rounded to 1 decimal place) by sigma. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-9-answer
+#| echo: true
+set.seed(1)
+
+expand_grid(sigma = c(0.10, 0.35), sim = 1:500) |>
+  mutate(
+    path = map(
+      sigma,
+      \(s) accumulate(rnorm(30, mean = 0.08, sd = s), \(w, r) w * (1 + r), .init = 10000)
+    ),
+    final_wealth = vapply(path, \(w) w[[31]], FUN.VALUE = double(1)),
+    ever_halved = map_lgl(path, \(w) some(w, \(v) v < 5000))
+  ) |>
+  summarize(
+    mean_final = round(mean(final_wealth)),
+    median_final = round(median(final_wealth)),
+    pct_below_10k = round(mean(final_wealth < 10000) * 100, 1),
+    pct_ever_halved = round(mean(ever_halved) * 100, 1),
+    .by = sigma
+  )
+```
+
+###
+
+Mean ending wealth is virtually identical at both volatility levels (`\$96,283` vs `\$96,269`), yet median ending wealth plunges nearly fivefold from `\$84,886` under 10% volatility to `\$17,351` under 35% volatility because a 35% loss followed by a 35% gain leaves only `0.65 * 1.35 = 0.8775` of capital. At 35% volatility, `40.6%` of investors finish below their starting `\$10,000` after 30 years and `57.4%` watch their portfolio fall below `\$5,000` along the way, compared with `0%` on both counts at 10% volatility.
+
+### Exercise 10
+
+Replace the code in that chunk to unnest all 31 years (`year = list(0:30)`) across those 1,000 simulated paths and summarize `mean_wealth = round(mean(path))` and `median_wealth = round(median(path))` by `sigma` and `year`, printing rows where `year %in% c(0, 10, 20, 30)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-10
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to unnest all 31 years (year = list(0:30)) across those 1,000 simulated paths and summarize mean_wealth = round(mean(path)) and median_wealth = round(median(path)) by sigma and year, printing rows where year %in% c(0, 10, 20, 30). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-10-answer
+#| echo: true
+set.seed(1)
+
+expand_grid(sigma = c(0.10, 0.35), sim = 1:500) |>
+  mutate(
+    path = map(
+      sigma,
+      \(s) accumulate(rnorm(30, mean = 0.08, sd = s), \(w, r) w * (1 + r), .init = 10000)
+    ),
+    year = list(0:30)
+  ) |>
+  unnest(c(year, path)) |>
+  summarize(
+    mean_wealth = round(mean(path)),
+    median_wealth = round(median(path)),
+    .by = c(sigma, year)
+  ) |>
+  filter(year %in% c(0, 10, 20, 30))
+```
+
+###
+
+Across every decade (`10`, `20`, and `30` years), high-volatility `mean_wealth` tracks low-volatility `mean_wealth` because rare millionaire outliers offset the majority of struggling paths. Meanwhile `median_wealth` at `sigma = 0.35` crawls from `\$10,000` to `\$11,672` at year 10, `\$13,684` at year 20, and `\$17,351` at year 30, reflecting an effective geometric growth rate near $\mu - \sigma^2 / 2 \approx 1.9\%$ per year.
+
+### Exercise 11
+
+Replace the code in that chunk to reshape unrounded `mean_wealth` and `median_wealth` across all years `0:30` with `pivot_longer()` and plot wealth against `year`, mapping `factor(sigma)` to color and `metric` to linetype. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-11
+#| echo: false
+learnr2::question(
+  "Replace the code in that chunk to reshape unrounded mean_wealth and median_wealth across all years 0:30 with pivot_longer() and plot wealth against year, mapping factor(sigma) to color and metric to linetype. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-11-answer
+#| echo: true
+#| fig-alt: "Line chart of wealth from year 0 to year 30 with four curves representing mean_wealth and median_wealth for sigma 0.1 and sigma 0.35. Both solid mean_wealth curves and the dashed sigma 0.1 median_wealth curve climb exponentially to between 85,000 and 96,000 at year 30, while the dashed sigma 0.35 median_wealth curve stays nearly flat below 20,000."
+set.seed(1)
+
+expand_grid(sigma = c(0.10, 0.35), sim = 1:500) |>
+  mutate(
+    path = map(
+      sigma,
+      \(s) accumulate(rnorm(30, mean = 0.08, sd = s), \(w, r) w * (1 + r), .init = 10000)
+    ),
+    year = list(0:30)
+  ) |>
+  unnest(c(year, path)) |>
+  summarize(
+    mean_wealth = mean(path),
+    median_wealth = median(path),
+    .by = c(sigma, year)
+  ) |>
+  pivot_longer(c(mean_wealth, median_wealth), names_to = "metric", values_to = "wealth") |>
+  ggplot(aes(x = year, y = wealth, color = factor(sigma), linetype = metric)) +
+  geom_line()
+```
+
+###
+
+Three of the four curves sweep steeply upward together toward `\$96,000`, while the dashed `0.35` median curve hugs the bottom of the frame below `\$20,000`. Formatting y-axis ticks in dollars, labeling the starting `\$10,000` baseline, and replacing variable names in the legends will make the gap immediately clear to a reader.
+
+### Exercise 12
+
+Improve the plot. Add a dotted horizontal reference line at `10000` with `geom_hline()`, format the y-axis with `scales::label_dollar()` from **scales**, label the color legend `"10% volatility"` and `"35% volatility"`, label the linetype legend `"Mean wealth"` and `"Median wealth"`, and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add a dotted horizontal reference line at 10000 with geom_hline(), format the y-axis with scales::label_dollar() from scales, label the color legend \"10% volatility\" and \"35% volatility\", label the linetype legend \"Mean wealth\" and \"Median wealth\", and add a minimal theme, a title, axis labels, a takeaway subtitle, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: reducing-predicates-and-base-functionals-12-answer
+#| echo: true
+#| fig-alt: "Line chart of simulated portfolio wealth in dollars from year 0 to year 30 starting at a dotted $10,000 reference line, comparing Mean wealth and Median wealth at 10% volatility and 35% volatility. Both Mean wealth curves reach about $96,300 at year 30 and 10% volatility Median wealth reaches $84,886, while 35% volatility Median wealth reaches only $17,351."
+set.seed(1)
+
+expand_grid(sigma = c(0.10, 0.35), sim = 1:500) |>
+  mutate(
+    path = map(
+      sigma,
+      \(s) accumulate(rnorm(30, mean = 0.08, sd = s), \(w, r) w * (1 + r), .init = 10000)
+    ),
+    year = list(0:30)
+  ) |>
+  unnest(c(year, path)) |>
+  summarize(
+    mean_wealth = mean(path),
+    median_wealth = median(path),
+    .by = c(sigma, year)
+  ) |>
+  pivot_longer(c(mean_wealth, median_wealth), names_to = "metric", values_to = "wealth") |>
+  ggplot(aes(x = year, y = wealth, color = factor(sigma), linetype = metric)) +
+  geom_hline(yintercept = 10000, linetype = "dotted", color = "gray40") +
+  geom_line(linewidth = 0.9) +
+  scale_y_continuous(labels = scales::label_dollar()) +
+  scale_color_discrete(
+    breaks = c("0.1", "0.35"),
+    labels = c("10% volatility", "35% volatility")
+  ) +
+  scale_linetype_discrete(
+    breaks = c("mean_wealth", "median_wealth"),
+    labels = c("Mean wealth", "Median wealth")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Mean and Median Compounded Wealth Over 30 Years",
+    subtitle = "At the same 8% expected annual return, 35% volatility keeps mean wealth about $96,300\nbut drags median wealth down from $84,886 to $17,351",
+    x = "Years invested",
+    y = "Portfolio value",
+    color = "Annual volatility",
+    linetype = "Summary",
+    caption = "Source: Monte Carlo simulation with purrr::accumulate() (500 paths per regime, $10,000 initial capital)"
+  )
+```
+
+###
+
+Because `scale_y_continuous(labels = scales::label_dollar())` puts dollar signs directly on the tick labels, the y-axis title reads `"Portfolio value"` without repeating `($)`. Composing `map()` with `accumulate()` turns a stateful 30-year compounding loop into a clean pipeline that exposes the fivefold gap between average and typical outcomes.
+
+## Summary
+
+This tutorial covered [Chapter 9: Functionals](https://adv-r.hadley.nz/functionals.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how functionals in **purrr** and base R replace explicit loops for mapping across vectors, fitting models over multi-variable grids, reducing and accumulating sequences, and filtering columns with predicates.
+
+For every map, reduce, and predicate helper alongside parallel and list-column recipes, browse the **purrr** [function reference](https://purrr.tidyverse.org/reference/index.html). For worked solutions to Chapter 9's exercises, read [Chapter 9: Functionals](https://advanced-r-solutions.rbind.io/functionals.html) in *Advanced R Solutions* by Malte Grosser and Henning Bumann.
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/functionals/blob/main/analysis.qmd
+```
+
+###
+
+Switching from for loops to functionals is a pattern-matching exercise: when an existing functional matches the loop's basic form, use it, and when none fits cleanly, keep the for loop rather than torturing a functional.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/functionals/
+```
+
+###
+
+The map-reduce paradigm used across distributed systems rests on the exact same two building blocks you used in this tutorial: mapping a transformation over shards of data and reducing the partial summaries back to a single result.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "functionals")
+```

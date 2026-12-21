@@ -1,0 +1,1272 @@
+---
+title: "Big Picture"
+subtitle: "Capturing and generating code trees across 32 penguin regressions, and fixing environment collisions with quosures in flight delays."
+format: live-html
+engine: knitr
+toc: true
+toc-depth: 2
+learnr2:
+  ordering: 17
+---
+
+{{< include _extensions/r-wasm/live/_knitr.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+library(palmerpenguins)
+library(nycflights13)
+library(dbplyr)
+knitr::opts_chunk$set(out.width = "90%")
+```
+
+## Student Information
+
+```{r}
+#| label: student-information-1
+#| echo: false
+learnr2::student_info()
+```
+
+## Introduction
+
+This tutorial covers [Chapter 17: Big picture](https://adv-r.hadley.nz/meta-big-picture.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You will learn how R treats code as tree-structured data that you can capture and generate with **[rlang](https://rlang.r-lib.org/)** and **[lobstr](https://lobstr.r-lib.org/)**, and how environments, data masks, and quosures evaluate captured code without variable collisions.
+
+### Exercise 1
+
+You should be doing this tutorial in a repo named `big-picture`. If you are not, create one and then connect to it.
+
+Create a new file, `analysis.qmd`, with the title `"Big Picture"` and your name as the author. In a bash Terminal, render it:
+
+```bash
+quarto render analysis.qmd
+```
+
+Open `analysis.html` with Live Server (right-click it in the Explorer → **Open with Live Server**) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to "Render" when we want you to take these steps.
+
+Create a `.gitignore` with `analysis_files` followed by a blank line. Commit and push. Use AI however you like.
+
+If `show_file()` fails, it is probably because you have not yet loaded `library(learnr2)` in the R Terminal.
+
+In the R Terminal, run `show_file(".gitignore")`. CP/CR.
+
+```{r}
+#| label: introduction-1
+#| echo: false
+learnr2::question(
+  "You should be doing this tutorial in a repo named big-picture. If you are not, create one and then connect to it. Create a new file, analysis.qmd, with the title \"Big Picture\" and your name as the author. In a bash Terminal, render it: quarto render analysis.qmd Open analysis.html with Live Server (right-click it in the Explorer → Open with Live Server) and keep the tab open. It refreshes on every render. Going forward, we will just tell you to \"Render\" when we want you to take these steps. Create a .gitignore with analysis_files followed by a blank line. Commit and push. Use AI however you like. If show_file() fails, it is probably because you have not yet loaded library(learnr2) in the R Terminal. In the R Terminal, run show_file(\".gitignore\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+analysis_files
+```
+
+###
+
+Metaprogramming is the hardest topic in *Advanced R* because it brings together formerly unrelated topics and introduces unfamiliar vocabulary, yet modern theory and tools give it a clear foundation. Recording small experiments in `analysis.qmd` lets you see how all the pieces fit together step by step.
+
+### Exercise 2
+
+Add a chunk to `analysis.qmd` that loads **[tidyverse](https://www.tidyverse.org/)**, **rlang**, **lobstr**, **[palmerpenguins](https://allisonhorst.github.io/palmerpenguins/)**, **[nycflights13](https://github.com/tidyverse/nycflights13)**, and **[dbplyr](https://dbplyr.tidyverse.org/)**, with `#| message: false` so the startup messages stay out of the rendered page. Install any package you do not have. Add `execute: echo: false` to the YAML header. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: introduction-2
+#| echo: false
+learnr2::question(
+  "Add a chunk to analysis.qmd that loads tidyverse, rlang, lobstr, palmerpenguins, nycflights13, and dbplyr, with #| message: false so the startup messages stay out of the rendered page. Install any package you do not have. Add execute: echo: false to the YAML header. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+#| message: false
+library(tidyverse)
+library(rlang)
+library(lobstr)
+library(palmerpenguins)
+library(nycflights13)
+library(dbplyr)
+```
+
+###
+
+Chapter 17 introduces metaprogramming with **rlang** and uses **lobstr** to inspect the tree structure of R expressions. Pairing those tools with **palmerpenguins**, **nycflights13**, and **dbplyr** lets us test generated formulas and custom evaluation on real data tables.
+
+## Code as data and trees
+
+The first three big ideas of metaprogramming are that code is data, code forms an abstract syntax tree, and code can generate new code. This topic applies all three to `palmerpenguins::penguins`, programmatically building all 32 regression formulas for body mass against bill depth to see how one control variable flips the slope's sign.
+
+### Exercise 1
+
+Start a new chunk that removes rows with missing values from `palmerpenguins::penguins` using `drop_na()` from **[tidyr](https://tidyr.tidyverse.org/)`, summarizes `n = n()`, `mean_mass = round(mean(body_mass_g), 1)`, `mean_depth = round(mean(bill_depth_mm), 1)`, and `cor_mass_depth = round(cor(body_mass_g, bill_depth_mm), 2)` by `species`, and then prints the overall correlation across all complete penguins rounded to 2 decimal places. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that removes rows with missing values from palmerpenguins::penguins using drop_na() from tidyr, summarizes n = n(), mean_mass = round(mean(body_mass_g), 1), mean_depth = round(mean(bill_depth_mm), 1), and cor_mass_depth = round(cor(body_mass_g, bill_depth_mm), 2) by species, and then prints the overall correlation across all complete penguins rounded to 2 decimal places. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-1-answer
+#| echo: true
+penguins_clean <- palmerpenguins::penguins |>
+  drop_na()
+
+penguins_clean |>
+  summarize(
+    n = n(),
+    mean_mass = round(mean(body_mass_g), 1),
+    mean_depth = round(mean(bill_depth_mm), 1),
+    cor_mass_depth = round(cor(body_mass_g, bill_depth_mm), 2),
+    .by = species
+  )
+
+round(cor(penguins_clean$body_mass_g, penguins_clean$bill_depth_mm), 2)
+```
+
+###
+
+Within every species, deeper bills go with heavier bodies (`0.58` to `0.72`), yet across all 333 complete penguins the pooled correlation flips to `-0.47` because heavy Gentoo penguins (`5092.4` g) have shallow bills (`15.0` mm). Checking how the slope behaves across every possible set of control variables calls for generating model formulas as data rather than typing 32 `lm()` calls by hand.
+
+### Exercise 2
+
+Capture two pieces of code without running them using `expr()` from **rlang**. Replace the code in that chunk to store `e1 <- expr(mean(body_mass_g, na.rm = TRUE))` and `e2 <- expr(body_mass_g ~ bill_depth_mm + species)`, and print a list showing `e1`, `e2`, `typeof(e1)`, and `typeof(e2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-2
+#| echo: false
+learnr2::question(
+  "Capture two pieces of code without running them using expr() from rlang. Replace the code in that chunk to store e1 <- expr(mean(body_mass_g, na.rm = TRUE)) and e2 <- expr(body_mass_g ~ bill_depth_mm + species), and print a list showing e1, e2, typeof(e1), and typeof(e2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-2-answer
+#| echo: true
+e1 <- expr(mean(body_mass_g, na.rm = TRUE))
+e2 <- expr(body_mass_g ~ bill_depth_mm + species)
+
+list(
+  e1 = e1,
+  e2 = e2,
+  type_e1 = typeof(e1),
+  type_e2 = typeof(e2)
+)
+```
+
+###
+
+The first big idea is that code is data, meaning you can capture code with `expr()` and compute on it as you can with any other object. Captured code is formally called an *expression*, a collective term for four types (call, symbol, constant, or pairlist), and both function calls here report base type `"language"`.
+
+### Exercise 3
+
+`expr()` captures code that you type directly, but it cannot capture an argument passed into a function. Replace the code in that chunk to define `capture_wrong <- function(x) expr(x)` and `capture_right <- function(x) enexpr(x)`, and call both functions on `bill_length_mm + bill_depth_mm + flipper_length_mm`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-3
+#| echo: false
+learnr2::question(
+  "expr() captures code that you type directly, but it cannot capture an argument passed into a function. Replace the code in that chunk to define capture_wrong <- function(x) expr(x) and capture_right <- function(x) enexpr(x), and call both functions on bill_length_mm + bill_depth_mm + flipper_length_mm. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-3-answer
+#| echo: true
+capture_wrong <- function(x) {
+  expr(x)
+}
+
+capture_right <- function(x) {
+  enexpr(x)
+}
+
+list(
+  wrong = capture_wrong(bill_length_mm + bill_depth_mm + flipper_length_mm),
+  right = capture_right(bill_length_mm + bill_depth_mm + flipper_length_mm)
+)
+```
+
+###
+
+Think of the `"en"` in `enexpr()` as in "enrich": `enexpr()` takes a lazily evaluated function argument and turns it into an expression instead of returning the literal symbol `x`. Because `capture_right()` uses `enexpr()`, it automatically quotes its first argument and captures `bill_length_mm + bill_depth_mm + flipper_length_mm`.
+
+### Exercise 4
+
+Once you have captured an expression, you can inspect and modify it like a list using `[[` and `$`. Replace the code in that chunk to set `f <- expr(lm(body_mass_g ~ bill_depth_mm))`, print `f[[1]]` and `f[[2]]`, add `f$data <- expr(penguins_clean)` and `f$qr <- FALSE`, print `f`, then delete `f[[4]] <- NULL` and print `f` again. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-4
+#| echo: false
+learnr2::question(
+  "Once you have captured an expression, you can inspect and modify it like a list using [[ and $. Replace the code in that chunk to set f <- expr(lm(body_mass_g ~ bill_depth_mm)), print f[[1]] and f[[2]], add f$data <- expr(penguins_clean) and f$qr <- FALSE, print f, then delete f[[4]] <- NULL and print f again. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-4-answer
+#| echo: true
+f <- expr(lm(body_mass_g ~ bill_depth_mm))
+f[[1]]
+f[[2]]
+
+f$data <- expr(penguins_clean)
+f$qr <- FALSE
+f
+
+f[[4]] <- NULL
+f
+```
+
+###
+
+The first element of a call (`f[[1]]`) is the function to be called (`lm`), which puts the first argument (`body_mass_g ~ bill_depth_mm`) in the second position (`f[[2]]`). Assigning `NULL` to `f[[4]]` drops `qr = FALSE` and leaves `lm(body_mass_g ~ bill_depth_mm, data = penguins_clean)`.
+
+### Exercise 5
+
+Inspect the tree structure of R expressions with `ast()` from **lobstr**. Replace the code in that chunk to run `ast(lm(body_mass_g ~ bill_depth_mm, data = penguins_clean))` and `ast(bill_length_mm / bill_depth_mm + flipper_length_mm * 2)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-5
+#| echo: false
+learnr2::question(
+  "Inspect the tree structure of R expressions with ast() from lobstr. Replace the code in that chunk to run ast(lm(body_mass_g ~ bill_depth_mm, data = penguins_clean)) and ast(bill_length_mm / bill_depth_mm + flipper_length_mm * 2). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-5-answer
+#| echo: true
+ast(lm(body_mass_g ~ bill_depth_mm, data = penguins_clean))
+ast(bill_length_mm / bill_depth_mm + flipper_length_mm * 2)
+```
+
+###
+
+Behind the scenes, almost every programming language represents code as an *abstract syntax tree*, or AST, where function calls form the branches and symbols and constants form the leaves. Because every operator in R can be written in prefix form, `ast()` places `+` at the top and nests `/` and `*` underneath to reflect operator precedence.
+
+### Exercise 6
+
+As well as inspecting trees typed by hand, you can build new code trees with `call2()` and the unquote operator `!!` (pronounced bang-bang). Replace the code in that chunk to construct `call2("lm", expr(body_mass_g ~ bill_depth_mm), data = expr(penguins_clean))`, and then combine `xx <- expr(bill_length_mm + bill_depth_mm)` and `yy <- expr(flipper_length_mm + body_mass_g)` inside `expr(!!xx / !!yy)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-6
+#| echo: false
+learnr2::question(
+  "As well as inspecting trees typed by hand, you can build new code trees with call2() and the unquote operator !! (pronounced bang-bang). Replace the code in that chunk to construct call2(\"lm\", expr(body_mass_g ~ bill_depth_mm), data = expr(penguins_clean)), and then combine xx <- expr(bill_length_mm + bill_depth_mm) and yy <- expr(flipper_length_mm + body_mass_g) inside expr(!!xx / !!yy). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-6-answer
+#| echo: true
+call2("lm", expr(body_mass_g ~ bill_depth_mm), data = expr(penguins_clean))
+
+xx <- expr(bill_length_mm + bill_depth_mm)
+yy <- expr(flipper_length_mm + body_mass_g)
+expr(!!xx / !!yy)
+```
+
+###
+
+`call2()` constructs a function call from the function name and its arguments, while `!!xx` inserts the code tree stored in `xx` directly into an `expr()` template. Notice that `expr(!!xx / !!yy)` automatically adds parentheses in `(bill_length_mm + bill_depth_mm)/(flipper_length_mm + body_mass_g)` to preserve operator precedence, unlike string pasting.
+
+### Exercise 7
+
+Wrap `enexpr()`, `expr()`, and `!!` into the chapter's `cv()` helper to generate expressions for the coefficient of variation. Replace the code in that chunk to define `cv <- function(var)` with `var <- enexpr(var)` and `expr(sd(!!var) / mean(!!var))`, and test `cv(body_mass_g)`, `cv(bill_length_mm / bill_depth_mm)`, and `` cv(`)`) ``. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-7
+#| echo: false
+learnr2::question(
+  "Wrap enexpr(), expr(), and !! into the chapter's cv() helper to generate expressions for the coefficient of variation. Replace the code in that chunk to define cv <- function(var) with var <- enexpr(var) and expr(sd(!!var) / mean(!!var)), and test cv(body_mass_g), cv(bill_length_mm / bill_depth_mm), and cv(`)`). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-7-answer
+#| echo: true
+cv <- function(var) {
+  var <- enexpr(var)
+  expr(sd(!!var) / mean(!!var))
+}
+
+cv(body_mass_g)
+cv(bill_length_mm / bill_depth_mm)
+cv(`)`)
+```
+
+###
+
+Unquoting gets even more useful inside a function that captures user input with `enexpr()` and inserts it into an `expr()` template. Even a non-syntactic variable name like `` `)` `` produces a valid expression `` sd(`)`)/mean(`)`) ``, avoiding the string-pasting bugs that caused SQL injection attacks in web applications.
+
+### Exercise 8
+
+Build a formula generator `make_formula(response, predictors)` that turns any character vector of column names into an R model formula. Replace the code in that chunk to convert `predictors` to symbols with `syms()`, fold them into a sum tree using `reduce()` from **[purrr](https://purrr.tidyverse.org/)** with `\(lhs, rhs) expr(!!lhs + !!rhs)`, and return `expr(!!sym(response) ~ !!rhs_tree)`. Print `f_demo <- make_formula("body_mass_g", c("bill_depth_mm", "species", "sex"))` and `ast(!!f_demo)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-8
+#| echo: false
+learnr2::question(
+  "Build a formula generator make_formula(response, predictors) that turns any character vector of column names into an R model formula. Replace the code in that chunk to convert predictors to symbols with syms(), fold them into a sum tree using reduce() from purrr with \\(lhs, rhs) expr(!!lhs + !!rhs), and return expr(!!sym(response) ~ !!rhs_tree). Print f_demo <- make_formula(\"body_mass_g\", c(\"bill_depth_mm\", \"species\", \"sex\")) and ast(!!f_demo). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-8-answer
+#| echo: true
+make_formula <- function(response, predictors) {
+  rhs_tree <- reduce(syms(predictors), \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!sym(response) ~ !!rhs_tree)
+}
+
+f_demo <- make_formula("body_mass_g", c("bill_depth_mm", "species", "sex"))
+f_demo
+ast(!!f_demo)
+```
+
+###
+
+Folding symbol lists with `reduce()` and `!!` constructs nested `+` call nodes of any length without touching `paste()`. Unquoting `!!f_demo` into `ast()` confirms that `~` sits at the root of the tree with `body_mass_g` on the left branch and `bill_depth_mm + species + sex` on the right.
+
+### Exercise 9
+
+Use `make_formula()` and `call2()` to fit all 32 control subsets for `body_mass_g` on `bill_depth_mm` in `palmerpenguins::penguins`. Replace the code in that chunk to generate all 32 subsets (empty through length 5) of `c("species", "sex", "island", "flipper_length_mm", "bill_length_mm")`, fit `eval(call2("lm", make_formula("body_mass_g", c("bill_depth_mm", ctrl)), data = expr(penguins_clean)))` on `penguins_clean <- drop_na(palmerpenguins::penguins)`, extract the `bill_depth_mm` slope and adjusted $R^2$, and summarize `models = n()`, `min_slope = round(min(slope), 1)`, `median_slope = round(median(slope), 1)`, `max_slope = round(max(slope), 1)`, and `mean_adj_r2 = round(mean(adj_r2), 2)` by `has_species`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-9
+#| echo: false
+learnr2::question(
+  "Use make_formula() and call2() to fit all 32 control subsets for body_mass_g on bill_depth_mm in palmerpenguins::penguins. Replace the code in that chunk to generate all 32 subsets (empty through length 5) of c(\"species\", \"sex\", \"island\", \"flipper_length_mm\", \"bill_length_mm\"), fit eval(call2(\"lm\", make_formula(\"body_mass_g\", c(\"bill_depth_mm\", ctrl)), data = expr(penguins_clean))) on penguins_clean <- drop_na(palmerpenguins::penguins), extract the bill_depth_mm slope and adjusted R^2, and summarize models = n(), min_slope = round(min(slope), 1), median_slope = round(median(slope), 1), max_slope = round(max(slope), 1), and mean_adj_r2 = round(mean(adj_r2), 2) by has_species. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-9-answer
+#| echo: true
+penguins_clean <- palmerpenguins::penguins |>
+  drop_na()
+
+make_formula <- function(response, predictors) {
+  rhs_tree <- reduce(syms(predictors), \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!sym(response) ~ !!rhs_tree)
+}
+
+controls <- c("species", "sex", "island", "flipper_length_mm", "bill_length_mm")
+subsets <- c(
+  list(character(0)),
+  map(seq_along(controls), \(k) combn(controls, k, simplify = FALSE)) |>
+    list_flatten()
+)
+
+spec_models <- map(subsets, \(ctrl) {
+  fml <- make_formula("body_mass_g", c("bill_depth_mm", ctrl))
+  fit <- eval(call2("lm", fml, data = expr(penguins_clean)))
+  coefs <- summary(fit)$coefficients
+  est <- coefs["bill_depth_mm", "Estimate"]
+  se <- coefs["bill_depth_mm", "Std. Error"]
+  tibble(
+    controls = if (length(ctrl) == 0) "None" else paste(ctrl, collapse = " + "),
+    has_species = "species" %in% ctrl,
+    slope = est,
+    conf_low = est - 1.96 * se,
+    conf_high = est + 1.96 * se,
+    adj_r2 = summary(fit)$adj.r.squared
+  )
+}) |>
+  list_rbind()
+
+spec_models |>
+  summarize(
+    models = n(),
+    min_slope = round(min(slope), 1),
+    median_slope = round(median(slope), 1),
+    max_slope = round(max(slope), 1),
+    mean_adj_r2 = round(mean(adj_r2), 2),
+    .by = has_species
+  )
+```
+
+###
+
+The 16 models omitting `species` span `-299.2` to `56.7` g/mm (median `-70.4` g/mm), whereas the 16 models including `species` span `67.2` to `257.3` g/mm (median `122.0` g/mm) with zero overlap between the two groups. Adding `species` also raises average adjusted $R^2$ across specifications from `0.68` to `0.85`.
+
+### Exercise 10
+
+Plot all 32 slope estimates and their 95% confidence intervals (`conf_low` to `conf_high`) using `geom_pointrange()` from **[ggplot2](https://ggplot2.tidyverse.org/)**, ordering the specifications on the y-axis by `slope` with `fct_reorder()` from **[forcats](https://forcats.tidyverse.org/)** and coloring by `has_species`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: code-as-data-and-trees-10
+#| echo: false
+learnr2::question(
+  "Plot all 32 slope estimates and their 95% confidence intervals (conf_low to conf_high) using geom_pointrange() from ggplot2, ordering the specifications on the y-axis by slope with fct_reorder() from forcats and coloring by has_species. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-10-answer
+#| echo: true
+#| fig-alt: "Horizontal point-range plot of 32 regression slopes for penguin body mass on bill depth, ordered from -299.2 g/mm at the bottom to +257.3 g/mm at the top and colored by has_species. All 16 FALSE points occupy the bottom half from -299.2 to +56.7 g/mm, while all 16 TRUE points occupy the top half from +67.2 to +257.3 g/mm."
+penguins_clean <- palmerpenguins::penguins |>
+  drop_na()
+
+make_formula <- function(response, predictors) {
+  rhs_tree <- reduce(syms(predictors), \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!sym(response) ~ !!rhs_tree)
+}
+
+controls <- c("species", "sex", "island", "flipper_length_mm", "bill_length_mm")
+subsets <- c(
+  list(character(0)),
+  map(seq_along(controls), \(k) combn(controls, k, simplify = FALSE)) |>
+    list_flatten()
+)
+
+map(subsets, \(ctrl) {
+  fml <- make_formula("body_mass_g", c("bill_depth_mm", ctrl))
+  fit <- eval(call2("lm", fml, data = expr(penguins_clean)))
+  coefs <- summary(fit)$coefficients
+  est <- coefs["bill_depth_mm", "Estimate"]
+  se <- coefs["bill_depth_mm", "Std. Error"]
+  tibble(
+    controls = if (length(ctrl) == 0) "None" else paste(ctrl, collapse = " + "),
+    has_species = "species" %in% ctrl,
+    slope = est,
+    conf_low = est - 1.96 * se,
+    conf_high = est + 1.96 * se
+  )
+}) |>
+  list_rbind() |>
+  ggplot(aes(
+    x = slope,
+    y = fct_reorder(controls, slope),
+    xmin = conf_low,
+    xmax = conf_high,
+    color = has_species
+  )) +
+  geom_pointrange()
+```
+
+###
+
+Sorting all 32 regressions by their estimated slope exposes Simpson's paradox across the entire specification space, with 12 negative estimates at the bottom and all 16 `species`-controlled estimates above zero at the top. Replacing the crowded formula strings on the y-axis with specification ranks and marking `0 g/mm` will make the split immediate.
+
+### Exercise 11
+
+Improve the plot. Rank specifications `1` to `32` by `slope` on the y-axis instead of printing 32 overlapping control strings, add a dashed vertical line at `0` with `geom_vline(xintercept = 0, linetype = "dashed")`, format x-axis ticks with `scales::label_number(suffix = " g/mm", style_positive = "plus")` from **[scales](https://scales.r-lib.org/)**, label the legend `"Includes species"` and `"Omits species"`, and add `theme_minimal()`, a title, axis labels, a takeaway subtitle stating `n = 333`, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: code-as-data-and-trees-11
+#| echo: false
+learnr2::question(
+  "Improve the plot. Rank specifications 1 to 32 by slope on the y-axis instead of printing 32 overlapping control strings, add a dashed vertical line at 0 with geom_vline(xintercept = 0, linetype = \"dashed\"), format x-axis ticks with scales::label_number(suffix = \" g/mm\", style_positive = \"plus\") from scales, label the legend \"Includes species\" and \"Omits species\", and add theme_minimal(), a title, axis labels, a takeaway subtitle stating n = 333, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: code-as-data-and-trees-11-answer
+#| echo: true
+#| fig-alt: "Specification curve of 32 linear regressions of penguin body mass on bill depth with 95% confidence intervals and a dashed vertical line at 0 g/mm. Specifications 1 through 16 omit species and range from -299.2 g/mm to +56.7 g/mm, with 12 below zero. Specifications 17 through 32 include species and sit strictly to the right of zero from +67.2 g/mm to +257.3 g/mm."
+penguins_clean <- palmerpenguins::penguins |>
+  drop_na()
+
+make_formula <- function(response, predictors) {
+  rhs_tree <- reduce(syms(predictors), \(lhs, rhs) expr(!!lhs + !!rhs))
+  expr(!!sym(response) ~ !!rhs_tree)
+}
+
+controls <- c("species", "sex", "island", "flipper_length_mm", "bill_length_mm")
+subsets <- c(
+  list(character(0)),
+  map(seq_along(controls), \(k) combn(controls, k, simplify = FALSE)) |>
+    list_flatten()
+)
+
+map(subsets, \(ctrl) {
+  fml <- make_formula("body_mass_g", c("bill_depth_mm", ctrl))
+  fit <- eval(call2("lm", fml, data = expr(penguins_clean)))
+  coefs <- summary(fit)$coefficients
+  est <- coefs["bill_depth_mm", "Estimate"]
+  se <- coefs["bill_depth_mm", "Std. Error"]
+  tibble(
+    has_species = "species" %in% ctrl,
+    slope = est,
+    conf_low = est - 1.96 * se,
+    conf_high = est + 1.96 * se
+  )
+}) |>
+  list_rbind() |>
+  arrange(slope) |>
+  mutate(rank = row_number()) |>
+  ggplot(aes(
+    x = slope,
+    y = rank,
+    xmin = conf_low,
+    xmax = conf_high,
+    color = has_species
+  )) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey45") +
+  geom_pointrange(size = 0.25) +
+  scale_x_continuous(
+    labels = scales::label_number(suffix = " g/mm", style_positive = "plus")
+  ) +
+  scale_y_continuous(breaks = c(1, 8, 16, 24, 32)) +
+  scale_color_discrete(
+    breaks = c(TRUE, FALSE),
+    labels = c("Includes species", "Omits species")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Estimated Bill-Depth Slope Across All 32 Penguin Regressions",
+    subtitle = "Controlling for species flips the body-mass slope from -193.0 g/mm alone\nto between +67.2 and +257.3 g/mm across every control set (n = 333)",
+    x = "Estimated slope for bill depth",
+    y = "Model specification rank",
+    color = NULL,
+    caption = "Source: palmerpenguins package, Palmer Station LTER, 2007-2009"
+  )
+```
+
+###
+
+Every one of the 16 specifications that includes `species` (ranks 17 to 32) has its entire 95% confidence interval above `0 g/mm`, whereas omitting `species` drags the bivariate slope to `-193.0` g/mm (rank 4) and `-299.2` g/mm when controlling for `sex` alone (rank 1). Treating formulas as code trees let one short pipeline audit all 32 regressions systematically.
+
+### Exercise 12
+
+Commit `analysis.qmd` with the message below, and push.
+
+```default
+Generate 32 penguin regressions from code trees
+```
+
+In the bash Terminal, run `git log --oneline -3`. CP/CR.
+
+```{r}
+#| label: code-as-data-and-trees-12
+#| echo: false
+learnr2::question(
+  "Commit analysis.qmd with the message below, and push. Generate 32 penguin regressions from code trees In the bash Terminal, run git log --oneline -3. CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+c41e9a8 (HEAD -> main, origin/main) Generate 32 penguin regressions from code trees
+7d20b15 Create analysis.qmd
+19a4f02 Initial commit
+```
+
+###
+
+Saving a commit after finishing your first analysis gives you a clean checkpoint in Git before moving from building expressions to evaluating them.
+
+## Evaluating code and quosures
+
+Capturing and generating expressions is half of metaprogramming, and evaluating them in custom environments, data masks, and quosures is the other half. This topic tests evaluation on `flights` from **nycflights13**, uncovers a silent variable-collision bug that erases nearly two-thirds of late arrivals, and fixes it with quosures to measure how delays compound across the day.
+
+### Exercise 1
+
+Start a new chunk that filters `flights` to completed flights (`!is.na(dep_delay), !is.na(arr_delay)`) and summarizes `flights = n()`, `mean_arr_delay = round(mean(arr_delay), 1)`, `late_15 = round(mean(arr_delay >= 15), 3)`, and `severe_60 = round(mean(arr_delay >= 60), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-1
+#| echo: false
+learnr2::question(
+  "Start a new chunk that filters flights to completed flights (!is.na(dep_delay), !is.na(arr_delay)) and summarizes flights = n(), mean_arr_delay = round(mean(arr_delay), 1), late_15 = round(mean(arr_delay >= 15), 3), and severe_60 = round(mean(arr_delay >= 60), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-1-answer
+#| echo: true
+flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay)) |>
+  summarize(
+    flights = n(),
+    mean_arr_delay = round(mean(arr_delay), 1),
+    late_15 = round(mean(arr_delay >= 15), 3),
+    severe_60 = round(mean(arr_delay >= 60), 3)
+  )
+```
+
+###
+
+Across all `327,346` completed New York City flights in 2013 (`9,430` cancelled or diverted rows lack delay times), the mean arrival delay is `6.9` minutes, `24.5%` (`0.245`) arrive at least 15 minutes late (the Federal Aviation Administration on-time cutoff), and `8.7%` (`0.087`) arrive at least 60 minutes late. Those two benchmarks (`0.245` and `0.087`) will expose a subtle tidy-evaluation bug shortly.
+
+### Exercise 2
+
+The primary base tool for running a captured expression is `eval()`, which pairs an expression with an environment constructed by `env()`. Replace the code in that chunk to capture `net_delay <- expr(dep_delay - air_gain)`, evaluate `eval(net_delay, env(dep_delay = 25, air_gain = 10))` and `eval(net_delay, env(dep_delay = 25, air_gain = 30))`, and then set `dep_delay <- 40` and `air_gain <- 5` in the chunk and call `eval(net_delay)` with no second argument. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-2
+#| echo: false
+learnr2::question(
+  "The primary base tool for running a captured expression is eval(), which pairs an expression with an environment constructed by env(). Replace the code in that chunk to capture net_delay <- expr(dep_delay - air_gain), evaluate eval(net_delay, env(dep_delay = 25, air_gain = 10)) and eval(net_delay, env(dep_delay = 25, air_gain = 30)), and then set dep_delay <- 40 and air_gain <- 5 in the chunk and call eval(net_delay) with no second argument. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-2-answer
+#| echo: true
+net_delay <- expr(dep_delay - air_gain)
+
+c(
+  env_one = eval(net_delay, env(dep_delay = 25, air_gain = 10)),
+  env_two = eval(net_delay, env(dep_delay = 25, air_gain = 30))
+)
+
+dep_delay <- 40
+air_gain <- 5
+eval(net_delay)
+```
+
+###
+
+Evaluating an expression requires an environment, which tells R what the symbols in the expression mean. Supplying two custom environments makes the exact same `net_delay` expression return `15` and `-5`, while omitting the environment defaults to the current environment and returns `35`.
+
+### Exercise 3
+
+One big reason to evaluate code manually is to override functions temporarily inside a child environment. Replace the code in that chunk to write the chapter's `string_math(x)` function—creating `e <- env(caller_env(), `+` = function(x, y) paste0(x, y), `*` = function(x, y) strrep(x, y))` and calling `eval(enexpr(x), e)`—and test it with `airport <- "EWR"`, `string_math("Origin: " + airport)`, and `string_math(("x" * 2 + "-y") * 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-3
+#| echo: false
+learnr2::question(
+  "One big reason to evaluate code manually is to override functions temporarily inside a child environment. Replace the code in that chunk to write the chapter's string_math(x) function, creating e <- env(caller_env(), `+` = function(x, y) paste0(x, y), `*` = function(x, y) strrep(x, y)) and calling eval(enexpr(x), e), and test it with airport <- \"EWR\", string_math(\"Origin: \" + airport), and string_math((\"x\" * 2 + \"-y\") * 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-3-answer
+#| echo: true
+string_math <- function(x) {
+  e <- env(
+    caller_env(),
+    `+` = function(x, y) paste0(x, y),
+    `*` = function(x, y) strrep(x, y)
+  )
+
+  eval(enexpr(x), e)
+}
+
+airport <- "EWR"
+string_math("Origin: " + airport)
+string_math(("x" * 2 + "-y") * 3)
+```
+
+###
+
+Environments bind names to functions just as easily as vectors, allowing `string_math()` to rebind `+` and `*` to string concatenation and repetition while still finding `airport` in `caller_env()`. That miniature domain-specific language evaluates `"Origin: " + airport` to `"Origin: EWR"` and `("x" * 2 + "-y") * 3` to `"xx-yxx-yxx-y"`.
+
+### Exercise 4
+
+**[dplyr](https://dplyr.tidyverse.org/)** and **dbplyr** take custom function environments to the extreme by translating R expressions into SQL queries. Replace the code in that chunk to wrap `flights` in `lazy_frame(flights, con = simulate_sqlite())`, pipe it through `filter(arr_delay >= 15, origin == "EWR") |> select(carrier, flight, dep_delay, arr_delay) |> head(5)`, and call `show_query()`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-4
+#| echo: false
+learnr2::question(
+  "dplyr and dbplyr take custom function environments to the extreme by translating R expressions into SQL queries. Replace the code in that chunk to wrap flights in lazy_frame(flights, con = simulate_sqlite()), pipe it through filter(arr_delay >= 15, origin == \"EWR\") |> select(carrier, flight, dep_delay, arr_delay) |> head(5), and call show_query(). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-4-answer
+#| echo: true
+lazy_frame(flights, con = simulate_sqlite()) |>
+  filter(arr_delay >= 15, origin == "EWR") |>
+  select(carrier, flight, dep_delay, arr_delay) |>
+  head(5) |>
+  show_query()
+```
+
+###
+
+Instead of scanning `336,776` rows in memory, **dbplyr** evaluates your pipeline in an environment where R operators emit SQL syntax for a remote database. Here `arr_delay >= 15`, `origin == "EWR"`, and `head(5)` become `WHERE (arr_delay >= 15.0) AND (origin = 'EWR')` and `LIMIT 5`.
+
+### Exercise 5
+
+A second practical application of custom evaluation is looking up variables in a data frame via a *data mask* with `eval_tidy()`. Replace the code in that chunk to store completed flights in `flights_clean`, compute `round(mean(eval_tidy(expr(dep_delay - arr_delay), flights_clean)), 2)`, and wrap `with2 <- function(df, expr) eval_tidy(enexpr(expr), df)` to compute `round(mean(with2(flights_clean, arr_delay >= 15)), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-5
+#| echo: false
+learnr2::question(
+  "A second practical application of custom evaluation is looking up variables in a data frame via a data mask with eval_tidy(). Replace the code in that chunk to store completed flights in flights_clean, compute round(mean(eval_tidy(expr(dep_delay - arr_delay), flights_clean)), 2), and wrap with2 <- function(df, expr) eval_tidy(enexpr(expr), df) to compute round(mean(with2(flights_clean, arr_delay >= 15)), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-5-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+with2 <- function(df, expr) {
+  eval_tidy(enexpr(expr), df)
+}
+
+c(
+  air_gain_min = round(mean(eval_tidy(expr(dep_delay - arr_delay), flights_clean)), 2),
+  late_15 = round(mean(with2(flights_clean, arr_delay >= 15)), 3)
+)
+```
+
+###
+
+Evaluating with a data mask lets you write `dep_delay - arr_delay` instead of `flights_clean$dep_delay - flights_clean$arr_delay`, the same idea that powers `mutate()` and `aes()`. Completed flights make up an average of `5.66` minutes in the air, and `with2()` returns `0.245` (`24.5%`) for flights arriving 15 or more minutes late.
+
+### Exercise 6
+
+Data-mask convenience introduces ambiguity whenever an environment variable has the same name as a column. Replace the code in that chunk to set `distance <- 1000` in the chunk environment and compare `mean(with2(flights_clean, distance > distance))` against `round(mean(with2(flights_clean, .data$distance > .env$distance)), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-6
+#| echo: false
+learnr2::question(
+  "Data-mask convenience introduces ambiguity whenever an environment variable has the same name as a column. Replace the code in that chunk to set distance <- 1000 in the chunk environment and compare mean(with2(flights_clean, distance > distance)) against round(mean(with2(flights_clean, .data$distance > .env$distance)), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-6-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+with2 <- function(df, expr) {
+  eval_tidy(enexpr(expr), df)
+}
+
+distance <- 1000
+c(
+  ambiguous = mean(with2(flights_clean, distance > distance)),
+  explicit = round(mean(with2(flights_clean, .data$distance > .env$distance)), 3)
+)
+```
+
+###
+
+Inside a data mask, column names take precedence over environment variables, so `distance > distance` compares `flights_clean$distance` to itself and returns `0`. Using **rlang**'s `.data` and `.env` pronouns separates the column from the `1000`-mile threshold and shows that `44.2%` (`0.442`) of flights travel more than 1,000 miles.
+
+### Exercise 7
+
+Our `enexpr()` wrapper still hides the chapter's subtle scope bug whenever a helper function has a local variable of its own. Replace the code in that chunk to define `late_share_buggy <- function(df, expr)` with `cutoff <- 60` on its first line and `mean(eval_tidy(enexpr(expr), df))` on its second, set `cutoff <- 15` outside the function, and return a tibble comparing `direct = round(mean(flights_clean$arr_delay >= cutoff), 3)` with `buggy = round(late_share_buggy(flights_clean, arr_delay >= cutoff), 3)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-7
+#| echo: false
+learnr2::question(
+  "Our enexpr() wrapper still hides the chapter's subtle scope bug whenever a helper function has a local variable of its own. Replace the code in that chunk to define late_share_buggy <- function(df, expr) with cutoff <- 60 on its first line and mean(eval_tidy(enexpr(expr), df)) on its second, set cutoff <- 15 outside the function, and return a tibble comparing direct = round(mean(flights_clean$arr_delay >= cutoff), 3) with buggy = round(late_share_buggy(flights_clean, arr_delay >= cutoff), 3). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-7-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+late_share_buggy <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enexpr(expr), df))
+}
+
+cutoff <- 15
+tibble(
+  direct = round(mean(flights_clean$arr_delay >= cutoff), 3),
+  buggy = round(late_share_buggy(flights_clean, arr_delay >= cutoff), 3)
+)
+```
+
+###
+
+The problem arises because `eval_tidy(enexpr(expr), df)` evaluates the captured expression inside `late_share_buggy()` (where `cutoff` is `60`) rather than the caller environment where `arr_delay >= cutoff` was written (where `cutoff` is `15`). Without raising an error, that scope collision slashes the reported late-arrival rate from `0.245` (`24.5%`) to `0.087` (`8.7%`).
+
+### Exercise 8
+
+Fix the collision with a *quosure*, which bundles an expression with its caller environment via `enquo()`. Replace the code in that chunk to inspect a captured quosure with `capture_quo <- function(x) enquo(x)` on `q <- capture_quo(arr_delay >= cutoff)` by checking `quo_get_expr(q)` and `identical(quo_get_env(q), current_env())`, then define `late_share <- function(df, expr)` keeping `cutoff <- 60` inside it but switching `enexpr(expr)` to `enquo(expr)`, and test `late_share(flights_clean, arr_delay >= cutoff)` at `cutoff <- 15` and `cutoff <- 60`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-8
+#| echo: false
+learnr2::question(
+  "Fix the collision with a quosure, which bundles an expression with its caller environment via enquo(). Replace the code in that chunk to inspect a captured quosure with capture_quo <- function(x) enquo(x) on q <- capture_quo(arr_delay >= cutoff) by checking quo_get_expr(q) and identical(quo_get_env(q), current_env()), then define late_share <- function(df, expr) keeping cutoff <- 60 inside it but switching enexpr(expr) to enquo(expr), and test late_share(flights_clean, arr_delay >= cutoff) at cutoff <- 15 and cutoff <- 60. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-8-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+capture_quo <- function(x) {
+  enquo(x)
+}
+
+late_share <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enquo(expr), df))
+}
+
+cutoff <- 15
+q <- capture_quo(arr_delay >= cutoff)
+quo_get_expr(q)
+identical(quo_get_env(q), current_env())
+
+c(
+  at_15 = round(late_share(flights_clean, arr_delay >= cutoff), 3),
+  at_60 = {
+    cutoff <- 60
+    round(late_share(flights_clean, arr_delay >= cutoff), 3)
+  }
+)
+```
+
+###
+
+`quo_get_expr(q)` returns `arr_delay >= cutoff` and `identical(quo_get_env(q), current_env())` returns `TRUE`, proving that `enquo()` remembers the exact caller environment where the argument was written. Whenever you use a data mask, you must always use `enquo()` instead of `enexpr()`, which restores `0.245` at `cutoff <- 15` despite `cutoff <- 60` inside `late_share()`.
+
+### Exercise 9
+
+Use your quosure-based `late_share()` to compare morning departures (`hour <= 9`) and evening rush departures (`hour >= 17 & hour <= 21`) across New York's three origin airports (`origin`). Replace the code in that chunk to set `cutoff <- 15` and `severe <- 60` in the chunk environment, then summarize `flights_clean` by `origin` for morning and evening shares at both cutoffs (rounded to 3 decimals), sorted by `evening_late_15` descending. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-9
+#| echo: false
+learnr2::question(
+  "Use your quosure-based late_share() to compare morning departures (hour <= 9) and evening rush departures (hour >= 17 & hour <= 21) across New York's three origin airports (origin). Replace the code in that chunk to set cutoff <- 15 and severe <- 60 in the chunk environment, then summarize flights_clean by origin for morning and evening shares at both cutoffs (rounded to 3 decimals), sorted by evening_late_15 descending. Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-9-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+late_share <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enquo(expr), df))
+}
+
+cutoff <- 15
+severe <- 60
+
+flights_clean |>
+  summarize(
+    flights = n(),
+    morning_late_15 = round(late_share(tibble(arr_delay = arr_delay[hour <= 9]), arr_delay >= cutoff), 3),
+    evening_late_15 = round(late_share(tibble(arr_delay = arr_delay[hour >= 17 & hour <= 21]), arr_delay >= cutoff), 3),
+    morning_severe_60 = round(late_share(tibble(arr_delay = arr_delay[hour <= 9]), arr_delay >= severe), 3),
+    evening_severe_60 = round(late_share(tibble(arr_delay = arr_delay[hour >= 17 & hour <= 21]), arr_delay >= severe), 3),
+    .by = origin
+  ) |>
+  arrange(desc(evening_late_15))
+```
+
+###
+
+At all three airports, evening rush late-arrival rates (`0.317` to `0.389`) are more than double morning rates (`0.129` to `0.152`), with Newark (`EWR`) worst at `38.9%` late and `16.7%` delayed an hour or more. Severe 60-minute delays multiply more than fourfold from morning to evening at every single airport (`0.037` to `0.167` at `EWR`, `0.027` to `0.137` at `LGA`, and `0.032` to `0.134` at `JFK`).
+
+### Exercise 10
+
+Track that buildup hour by hour across all 19 scheduled departure hours (`hour` 5 through 23). Replace the code in that chunk to summarize `flights = n()`, `late_15 = round(late_share(tibble(arr_delay), arr_delay >= cutoff), 3)`, and `severe_60 = round(late_share(tibble(arr_delay), arr_delay >= severe), 3)` by `hour`, sorted by `hour` and printed with `print(n = 19)`. Render.
+
+In the R Terminal, run `show_file("analysis.qmd")`. CP/CR.
+
+```{r}
+#| label: evaluating-code-and-quosures-10
+#| echo: false
+learnr2::question(
+  "Track that buildup hour by hour across all 19 scheduled departure hours (hour 5 through 23). Replace the code in that chunk to summarize flights = n(), late_15 = round(late_share(tibble(arr_delay), arr_delay >= cutoff), 3), and severe_60 = round(late_share(tibble(arr_delay), arr_delay >= severe), 3) by hour, sorted by hour and printed with print(n = 19). Render. In the R Terminal, run show_file(\"analysis.qmd\"). CP/CR.",
+  type = "reflection",
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-10-answer
+#| echo: true
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+late_share <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enquo(expr), df))
+}
+
+cutoff <- 15
+severe <- 60
+
+flights_clean |>
+  summarize(
+    flights = n(),
+    late_15 = round(late_share(tibble(arr_delay), arr_delay >= cutoff), 3),
+    severe_60 = round(late_share(tibble(arr_delay), arr_delay >= severe), 3),
+    .by = hour
+  ) |>
+  arrange(hour) |>
+  print(n = 19)
+```
+
+###
+
+At 5 AM (`hour == 5`), only `10.5%` (`0.105`) of flights arrive 15 or more minutes late and `1.6%` (`0.016`) arrive 60 or more minutes late. Both shares climb almost monotonically until 9 PM (`hour == 21`), peaking at `37.4%` (`0.374`) for 15-minute delays and `15.9%` (`0.159`) for 60-minute delays before easing after 10 PM when departure banks thin out.
+
+### Exercise 11
+
+Reshape that unrounded hourly summary (`late_15` and `severe_60`) with `pivot_longer()` from **tidyr** and plot the delay rate against `hour` as two lines of different colors with `geom_line()`. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: evaluating-code-and-quosures-11
+#| echo: false
+learnr2::question(
+  "Reshape that unrounded hourly summary (late_15 and severe_60) with pivot_longer() from tidyr and plot the delay rate against hour as two lines of different colors with geom_line(). Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-11-answer
+#| echo: true
+#| fig-alt: "Line chart of arrival delay rates against scheduled departure hour from 5 to 23 with two lines, late_15 and severe_60. Both lines climb steadily from hour 5 to a peak at hour 21, with late_15 rising from 0.105 to 0.374 and severe_60 rising from 0.0165 to 0.159 before dipping at hours 22 and 23."
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+late_share <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enquo(expr), df))
+}
+
+cutoff <- 15
+severe <- 60
+
+flights_clean |>
+  summarize(
+    late_15 = late_share(tibble(arr_delay), arr_delay >= cutoff),
+    severe_60 = late_share(tibble(arr_delay), arr_delay >= severe),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(late_15, severe_60),
+    names_to = "threshold",
+    values_to = "share"
+  ) |>
+  ggplot(aes(x = hour, y = share, color = threshold)) +
+  geom_line()
+```
+
+###
+
+Plotting both curves together shows a relentless, nearly linear climb from 6 AM straight through 9 PM as delayed aircraft carry morning knock-on delays into afternoon and evening rotations. Notice also that our earlier `enexpr()` bug would have plotted the lower `severe_60` line while claiming to show `late_15`.
+
+### Exercise 12
+
+Improve the plot. Add points on each hour with `geom_point()`, label the x-axis at `c(5, 9, 13, 17, 21)` as `c("5 AM", "9 AM", "1 PM", "5 PM", "9 PM")`, start the y-axis at `0` with percentage labels via `scales::label_percent()`, label the two series `"15+ minutes (FAA late)"` and `"60+ minutes (severe)"`, and add `theme_minimal()`, a title, axis labels, a takeaway subtitle stating `n = 327,346`, and a source caption. Render.
+
+Take a screenshot of the plot in your rendered page and paste it below.
+
+```{r}
+#| label: evaluating-code-and-quosures-12
+#| echo: false
+learnr2::question(
+  "Improve the plot. Add points on each hour with geom_point(), label the x-axis at c(5, 9, 13, 17, 21) as c(\"5 AM\", \"9 AM\", \"1 PM\", \"5 PM\", \"9 PM\"), start the y-axis at 0 with percentage labels via scales::label_percent(), label the two series \"15+ minutes (FAA late)\" and \"60+ minutes (severe)\", and add theme_minimal(), a title, axis labels, a takeaway subtitle stating n = 327,346, and a source caption. Render. Take a screenshot of the plot in your rendered page and paste it below.",
+  type = "reflection",
+  allow_image = TRUE,
+  allow_text = FALSE,
+  show_text = FALSE
+)
+```
+
+###
+
+```{r}
+#| label: evaluating-code-and-quosures-12-answer
+#| echo: true
+#| fig-alt: "Line and point chart of arrival delay rates by scheduled departure hour in NYC across 327,346 flights in 2013, comparing 15+ minutes (FAA late) against 60+ minutes (severe) from 5 AM to 11 PM. FAA late arrivals climb from 10.5% at 5 AM to 37.4% at 9 PM, while severe 60-minute delays climb from 1.6% at 5 AM to 15.9% at 9 PM."
+flights_clean <- flights |>
+  filter(!is.na(dep_delay), !is.na(arr_delay))
+
+late_share <- function(df, expr) {
+  cutoff <- 60
+  mean(eval_tidy(enquo(expr), df))
+}
+
+cutoff <- 15
+severe <- 60
+
+flights_clean |>
+  summarize(
+    late_15 = late_share(tibble(arr_delay), arr_delay >= cutoff),
+    severe_60 = late_share(tibble(arr_delay), arr_delay >= severe),
+    .by = hour
+  ) |>
+  pivot_longer(
+    c(late_15, severe_60),
+    names_to = "threshold",
+    values_to = "share"
+  ) |>
+  ggplot(aes(x = hour, y = share, color = threshold)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = c(5, 9, 13, 17, 21),
+    labels = c("5 AM", "9 AM", "1 PM", "5 PM", "9 PM")
+  ) +
+  scale_y_continuous(
+    limits = c(0, 0.40),
+    labels = scales::label_percent()
+  ) +
+  scale_color_discrete(
+    breaks = c("late_15", "severe_60"),
+    labels = c("15+ minutes (FAA late)", "60+ minutes (severe)")
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Arrival Delay Rates by Scheduled Departure Hour in NYC",
+    subtitle = "From 5 AM to 9 PM, 15-minute arrival delays more than triple (10.5% to 37.4%)\nand 1-hour delays jump nearly tenfold from 1.6% to 15.9% (n = 327,346)",
+    x = "Scheduled departure hour",
+    y = "Share of completed flights",
+    color = NULL,
+    caption = "Source: nycflights13 package, US Bureau of Transportation Statistics, 2013"
+  )
+```
+
+###
+
+Anchoring the y-axis at `0%` makes the nearly tenfold surge in 1-hour-plus delays (`1.6%` at 5 AM to `15.9%` at 9 PM) stand out alongside the 3.6-fold rise in 15-minute delays (`10.5%` to `37.4%`). Because `enquo()` binds each threshold to the caller's environment, `late_share()` evaluates both cutoffs without interference from its own local variables.
+
+## Summary
+
+This tutorial covered [Chapter 17: Big picture](https://adv-r.hadley.nz/meta-big-picture.html) from [*Advanced R*](https://adv-r.hadley.nz/) (2nd edition) by Hadley Wickham. You have learned how R treats code as tree-structured data that you can capture and generate with **rlang** and **lobstr**, and how environments, data masks, and quosures evaluate captured code without variable collisions.
+
+For everyday patterns that forward column names into **tidyverse** functions using the embrace operator `{{ }}`, read [Programming with dplyr](https://dplyr.tidyverse.org/articles/programming.html). For the full technical reference on expressions, data masks, pronouns, and quosures, read the **rlang** [data mask documentation](https://rlang.r-lib.org/reference/topic-data-mask.html).
+
+Many sentences in this tutorial come from the chapter, used under the book's [CC BY-NC-SA 4.0 license](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+### Exercise 1
+
+Render one last time. Your page should show your two plots. Commit and push.
+
+Open your repo on GitHub, click `analysis.qmd`, and paste the URL of that page below.
+
+```{r}
+#| label: summary-1
+#| echo: false
+learnr2::question(
+  "Render one last time. Your page should show your two plots. Commit and push. Open your repo on GitHub, click analysis.qmd, and paste the URL of that page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://github.com/your-github-username/big-picture/blob/main/analysis.qmd
+```
+
+###
+
+Capturing code with `expr()` and `enexpr()`, inspecting trees with `ast()`, and building calls with `call2()` and `!!` give you the structural half of metaprogramming before any expression runs.
+
+### Exercise 2
+
+Publish your analysis to GitHub Pages. In a bash Terminal, run:
+
+```bash
+quarto publish gh-pages analysis.qmd
+```
+
+Paste the URL of your published page below.
+
+```{r}
+#| label: summary-2
+#| echo: false
+learnr2::question(
+  "Publish your analysis to GitHub Pages. In a bash Terminal, run: quarto publish gh-pages analysis.qmd Paste the URL of your published page below.",
+  type = "reflection_editable",
+  show_text = FALSE
+)
+```
+
+###
+
+```{.output}
+https://your-github-username.github.io/big-picture/
+```
+
+###
+
+Pairing `eval_tidy()` with `enquo()` completes the picture by evaluating captured code inside a data mask while keeping environment lookups anchored where the caller wrote them.
+
+## Your Answers
+
+```{r}
+#| label: your-answers-1
+#| echo: false
+learnr2::question(
+  "How many minutes, approximately, did it take you to complete this
+  tutorial? For example, an hour and a half would be 90 minutes.",
+  type = "reflection_editable",
+  validate = "integer"
+)
+```
+
+```{r}
+#| label: your-answers-2
+#| echo: false
+learnr2::download_answers_button(filename_prefix = "big-picture")
+```
