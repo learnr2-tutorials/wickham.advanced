@@ -27,6 +27,7 @@ Imports:
     learnr2
 Suggests:
     bench,
+    DBI,
     dbplyr,
     knitr,
     lobstr,
@@ -40,6 +41,7 @@ Suggests:
     R6,
     Rcpp,
     rlang,
+    RSQLite,
     scales,
     sloop,
     testthat,
