@@ -20,6 +20,7 @@ library(lobstr)
 library(rlang)
 library(testthat)
 library(vctrs)
+options(cli.unicode = FALSE)
 knitr::opts_chunk$set(out.width = "90%")
 ```
 
